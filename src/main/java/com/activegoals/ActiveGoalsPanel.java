@@ -56,6 +56,9 @@ public class ActiveGoalsPanel extends PluginPanel
     private JPanel goalForm;
     private String revealGoalId;
     private String confirmingRemovalId;
+    private boolean showingCompleted;
+    private final JToggleButton activeTab = new GoalTabButton("Active");
+    private final JToggleButton completedTab = new GoalTabButton("Completed");
 
     @Inject
     public ActiveGoalsPanel(ActiveGoalsPlugin plugin, SkillIconManager icons)
@@ -85,6 +88,19 @@ public class ActiveGoalsPanel extends PluginPanel
         title.setIcon(journalIcon());
         title.setIconTextGap(8);
         top.add(centered(title));
+        JPanel tabs = new JPanel(new GridLayout(1, 2, 4, 0));
+        tabs.setOpaque(false);
+        ButtonGroup tabGroup = new ButtonGroup();
+        tabGroup.add(activeTab);
+        tabGroup.add(completedTab);
+        activeTab.setSelected(true);
+        activeTab.addActionListener(e -> selectCompletedTab(false));
+        completedTab.addActionListener(e -> selectCompletedTab(true));
+        tabs.add(activeTab);
+        tabs.add(completedTab);
+        applyRuneLiteFont(tabs);
+        top.add(Box.createVerticalStrut(6));
+        top.add(fullWidth(tabs));
         add(top, BorderLayout.NORTH);
         add(scroll, BorderLayout.CENTER);
         refreshTimer = new Timer(1500, e -> requestRefresh());
@@ -115,7 +131,10 @@ public class ActiveGoalsPanel extends PluginPanel
 
     void start()
     {
+        showingCompleted = false;
         running = true;
+        if (SwingUtilities.isEventDispatchThread()) activeTab.setSelected(true);
+        else SwingUtilities.invokeLater(() -> { if (running) activeTab.setSelected(true); });
         refreshGeneration++;
         refreshTimer.start();
         requestRefresh();
@@ -140,9 +159,23 @@ public class ActiveGoalsPanel extends PluginPanel
     {
         SwingUtilities.invokeLater(() ->
         {
+            showingCompleted = false;
+            activeTab.setSelected(true);
             confirmingRemovalId = null;
+            hideProgressTooltip();
+            hideLevelTooltip();
             closeGoalForm();
+            requestRefresh();
         });
+    }
+
+    private void selectCompletedTab(boolean completed)
+    {
+        showingCompleted = completed;
+        confirmingRemovalId = null;
+        hideProgressTooltip();
+        hideLevelTooltip();
+        requestRefresh();
     }
 
     void requestRefresh()
@@ -155,6 +188,7 @@ public class ActiveGoalsPanel extends PluginPanel
         }
         if (!running) return;
         final long generation = ++refreshGeneration;
+        final boolean viewCompleted = showingCompleted;
         // RuneLite client state is read on the client thread, Swing updated on the EDT.
         plugin.runOnClientThread(() ->
         {
@@ -196,6 +230,9 @@ public class ActiveGoalsPanel extends PluginPanel
             boolean ready = plugin.goalDataReady();
             boolean profileLoading = plugin.goalProfileLoading();
             long actionSession = plugin.goalActionSession();
+            List<CompletedGoalHistory.Entry> history = viewCompleted
+                ? new ArrayList<>(plugin.completedGoals()) : java.util.Collections.emptyList();
+            boolean historyError = plugin.historySaveError();
             SwingUtilities.invokeLater(() ->
             {
                 if (!running || generation != refreshGeneration) return;
@@ -205,7 +242,10 @@ public class ActiveGoalsPanel extends PluginPanel
                     return;
                 }
                 refreshPending = false;
-                renderDashboard(goals, sessionOverviewXp, sessionSeconds, ready, noGoals, actionSession, profileLoading);
+                if (viewCompleted)
+                    renderCompleted(history, ready, actionSession, profileLoading, historyError);
+                else
+                    renderDashboard(goals, sessionOverviewXp, sessionSeconds, ready, noGoals, actionSession, profileLoading, historyError);
             });
         });
     }
@@ -225,7 +265,7 @@ public class ActiveGoalsPanel extends PluginPanel
         });
     }
 
-    private void renderDashboard(List<GoalSnapshot> goals, long sessionOverviewXp, long seconds, boolean ready, boolean noGoals, long actionSession, boolean profileLoading)
+    private void renderDashboard(List<GoalSnapshot> goals, long sessionOverviewXp, long seconds, boolean ready, boolean noGoals, long actionSession, boolean profileLoading, boolean historyError)
     {
         // The hovered goal survives card reconstruction; its new bar is bound below.
         hoveredProgressBar = null;
@@ -238,11 +278,7 @@ public class ActiveGoalsPanel extends PluginPanel
         JPanel goalHeader = new JPanel(new BorderLayout(5, 0));
         goalHeader.setOpaque(false);
         goalHeader.add(label("Goals: " + goals.size(), GOLD, Font.BOLD), BorderLayout.WEST);
-        JButton add = new JButton("+");
-        add.setFont(FontManager.getRunescapeBoldFont());
-        add.setForeground(TEXT);
-        add.setMargin(new Insets(1, 6, 1, 6));
-        add.setFocusPainted(false);
+        JButton add = newAddGoalButton();
         add.setToolTipText(ready ? "Add Goal" : "Log in and wait for skill data to load");
         add.setEnabled(ready && goalForm == null && confirmingRemovalId == null);
         add.addActionListener(e -> openGoalForm(null, actionSession));
@@ -250,6 +286,8 @@ public class ActiveGoalsPanel extends PluginPanel
         goalHeader.add(add, BorderLayout.EAST);
         int index = 0;
         content.add(fullWidth(goalHeader), index++);
+        if (historyError)
+            content.add(label("<html>Completed goal history<br>could not be updated.</html>", MUTED, Font.PLAIN), index++);
         if (!ready)
             content.add(label(profileLoading ? "Wait for your profile to load, then try again." : "Log in to add goals.", MUTED, Font.PLAIN), index++);
         else if (noGoals && goalForm == null)
@@ -299,6 +337,118 @@ public class ActiveGoalsPanel extends PluginPanel
                 if (component.getParent() == content) content.scrollRectToVisible(component.getBounds());
             });
         }
+    }
+
+    private void renderCompleted(List<CompletedGoalHistory.Entry> history, boolean ready,
+                                 long actionSession, boolean profileLoading, boolean historyError)
+    {
+        hoveredLevelLabel = null;
+        content.removeAll();
+        if (ready && !historyError)
+        {
+            int count = history.size();
+            JPanel header = new JPanel(new BorderLayout(5, 0));
+            header.setOpaque(false);
+            header.add(label("Completed: " + count + (count == 1 ? " goal" : " goals"), GOLD, Font.BOLD), BorderLayout.WEST);
+            header.add(Box.createRigidArea(new Dimension(0, newAddGoalButton().getPreferredSize().height)), BorderLayout.EAST);
+            content.add(fullWidth(header));
+            content.add(Box.createVerticalStrut(8));
+        }
+        if (historyError)
+            content.add(label("<html>Completed goal history<br>could not be updated.</html>", MUTED, Font.PLAIN));
+        if (!ready)
+            content.add(label(profileLoading ? "Wait for your profile to load, then try again." : "Log in to view completed goals.", MUTED, Font.PLAIN));
+        else if (history.isEmpty() && !historyError)
+            content.add(label("No completed goals yet.", MUTED, Font.PLAIN));
+        else
+        {
+            for (CompletedGoalHistory.Entry entry : history)
+            {
+                content.add(completedHistoryCard(entry, actionSession));
+                content.add(Box.createVerticalStrut(9));
+            }
+        }
+        content.revalidate();
+        content.repaint();
+        SwingUtilities.invokeLater(() -> {
+            if (hoveredLevelGoalId != null && hoveredLevelLabel == null) hideLevelTooltip();
+            else positionLevelTooltip();
+        });
+    }
+
+    private JButton newAddGoalButton()
+    {
+        JButton add = new JButton("+");
+        add.setFont(FontManager.getRunescapeBoldFont());
+        add.setForeground(TEXT);
+        add.setMargin(new Insets(1, 6, 1, 6));
+        add.setFocusPainted(false);
+        return add;
+    }
+
+    private JPanel completedHistoryCard(CompletedGoalHistory.Entry entry, long actionSession)
+    {
+        JPanel card = new JPanel();
+        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
+        card.setBackground(CARD);
+        card.setBorder(new EmptyBorder(10, 7, 10, 7));
+        card.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JPanel header = new JPanel(new BorderLayout(5, 0));
+        header.setOpaque(false);
+        JLabel skill = label(entry.skill.getName(), TEXT, Font.BOLD);
+        try
+        {
+            java.awt.image.BufferedImage img = icons.getSkillImage(entry.skill);
+            if (img != null) skill.setIcon(new ImageIcon(img));
+        }
+        catch (RuntimeException ignored) { }
+        header.add(skill, BorderLayout.CENTER);
+        JButton remove = new JButton(trashIcon());
+        remove.setToolTipText("Remove completed goal");
+        remove.getAccessibleContext().setAccessibleName("Remove completed goal");
+        remove.setMargin(new Insets(0, 5, 0, 5));
+        remove.addActionListener(e -> { confirmingRemovalId = entry.id; requestRefresh(); });
+        keepWhilePressed(remove);
+        header.add(remove, BorderLayout.EAST);
+        card.add(fullWidth(header));
+        card.add(Box.createVerticalStrut(3));
+        JLabel completed = label("Completed", COMPLETED_GREEN, Font.BOLD);
+        completed.setIcon(completedIcon());
+        completed.setHorizontalTextPosition(SwingConstants.LEFT);
+        card.add(completed);
+        card.add(Box.createVerticalStrut(6));
+        String target = entry.targetLevel == 0 ? "Xp Target: " + fmt(entry.targetXp)
+            : "Level: " + ActiveGoalsPlugin.virtualLevelForXp(entry.startXp) + " → " + entry.targetLevel;
+        card.add(goalTargetLabel(entry.id, target, fmt(Math.max(0L, entry.targetXp - entry.startXp)) + " XP"));
+        card.add(Box.createVerticalStrut(7));
+        if (entry.id.equals(confirmingRemovalId))
+        {
+            card.add(label("Remove this goal?", TEXT, Font.PLAIN));
+            JPanel buttons = new JPanel(new GridLayout(1, 2, 4, 0));
+            buttons.setOpaque(false);
+            JButton confirm = new JButton("Remove Goal");
+            confirm.addActionListener(e -> {
+                confirmingRemovalId = null;
+                applyPanelChange(actionSession, () -> plugin.removeCompletedGoal(entry.id));
+            });
+            JButton cancel = new JButton("Cancel");
+            cancel.addActionListener(e -> { confirmingRemovalId = null; requestRefresh(); });
+            keepWhilePressed(confirm);
+            keepWhilePressed(cancel);
+            buttons.add(confirm);
+            buttons.add(cancel);
+            applyRuneLiteFont(buttons);
+            card.add(Box.createVerticalStrut(7));
+            card.add(fullWidth(buttons));
+        }
+        else
+        {
+            card.add(infoRow("Created:", formatCreationTime(entry.createdAtEpochMillis)));
+            card.add(Box.createVerticalStrut(5));
+            card.add(infoRow("Completed:", formatCreationTime(entry.completedAtEpochMillis)));
+        }
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
+        return card;
     }
 
     private JPanel goalCard(GoalSnapshot goal, boolean ready, long actionSession)
@@ -470,14 +620,21 @@ public class ActiveGoalsPanel extends PluginPanel
 
     private JLabel goalTargetLabel(GoalSnapshot goal, String text)
     {
+        String tip = goal.completed ? fmt(Math.max(0L, goal.targetXp - goal.startingXp)) + " XP"
+            : goal.hasCustomXpTarget ? null
+            : "Current Level: " + ActiveGoalsPlugin.virtualLevelForXp(Math.max(0, goal.currentXp));
+        return goalTargetLabel(goal.id, text, tip);
+    }
+
+    private JLabel goalTargetLabel(String goalId, String text, String tip)
+    {
         JLabel result = label(text, GOLD, Font.PLAIN);
-        if (goal.hasCustomXpTarget || goal.completed) return result;
-        String tip = "Current Level: " + ActiveGoalsPlugin.virtualLevelForXp(Math.max(0, goal.currentXp));
+        if (tip == null) return result;
         result.setToolTipText(tip);
         result.getAccessibleContext().setAccessibleDescription(tip);
         // Rebind the persistent overlay when periodic refreshes rebuild the label.
         ToolTipManager.sharedInstance().unregisterComponent(result);
-        if (goal.id.equals(hoveredLevelGoalId))
+        if (goalId.equals(hoveredLevelGoalId))
         {
             hoveredLevelLabel = result;
             levelTooltip.setComponent(result);
@@ -487,11 +644,11 @@ public class ActiveGoalsPanel extends PluginPanel
         {
             @Override public void mouseEntered(MouseEvent e)
             {
-                if (!goal.id.equals(hoveredLevelGoalId))
+                if (!goalId.equals(hoveredLevelGoalId))
                 {
                     hideProgressTooltip();
                     hideLevelTooltip();
-                    hoveredLevelGoalId = goal.id;
+                    hoveredLevelGoalId = goalId;
                     hoveredLevelLabel = result;
                     levelTooltipDelay.restart();
                 }
@@ -1005,6 +1162,52 @@ public class ActiveGoalsPanel extends PluginPanel
         l.setFont(style == Font.BOLD ? FontManager.getRunescapeBoldFont() : FontManager.getRunescapeFont());
         l.setAlignmentX(Component.LEFT_ALIGNMENT);
         return l;
+    }
+
+    /** A compact, keyboard-focusable tab using the sidebar's game-inspired palette. */
+    private static final class GoalTabButton extends JToggleButton
+    {
+        private static final Color TAB_IDLE = new Color(73, 59, 42);
+        private static final Color TAB_HOVER = new Color(87, 70, 48);
+        private static final Color TAB_SELECTED = new Color(73, 59, 42);
+        private static final Color TAB_BORDER = new Color(104, 85, 57);
+
+        GoalTabButton(String text)
+        {
+            super(text);
+            setBorder(new EmptyBorder(5, 6, 5, 6));
+            setBorderPainted(false);
+            setContentAreaFilled(false);
+            setFocusPainted(false);
+            setOpaque(false);
+            setRolloverEnabled(true);
+            setForeground(MUTED);
+            getModel().addChangeListener(e -> {
+                setForeground(!isEnabled() ? TAB_BORDER : isSelected() ? GOLD : MUTED);
+                repaint();
+            });
+        }
+
+        @Override protected void paintComponent(Graphics graphics)
+        {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try
+            {
+                ButtonModel model = getModel();
+                g.setColor(model.isSelected() ? TAB_SELECTED
+                    : model.isEnabled() && model.isRollover() ? TAB_HOVER : TAB_IDLE);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.setColor(TAB_BORDER);
+                g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
+                if (model.isSelected())
+                {
+                    g.setColor(GOLD);
+                    g.fillRect(1, getHeight() - 2, Math.max(0, getWidth() - 2), 1);
+                }
+            }
+            finally { g.dispose(); }
+            super.paintComponent(graphics);
+        }
     }
 
     private static Icon journalIcon()

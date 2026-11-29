@@ -84,26 +84,26 @@ class ActiveGoalsCurrentLevelTest
     }
 
     @Test
-    void completedLevelGoalDoesNotShowTooltipEvenWhenXpExceedsTarget() throws Exception
+    void completedLevelGoalShowsTargetDifferenceEvenWhenXpExceedsTarget() throws Exception
     {
         Fixture f = new Fixture(25, 7_842L, 100_000);
         f.goal.completed = true;
         try
         {
             f.start();
-            f.assertTooltip("Level: 1 → 25", null);
+            f.assertTooltip("Level: 1 → 25", "7,842 XP");
             f.goal.expandedAtNanos = 0;
             f.refresh();
-            f.assertTooltip("Level: 1 → 25", null);
+            f.assertTooltip("Level: 1 → 25", "7,842 XP");
             SwingUtilities.invokeAndWait(() -> findButton(f.panel, "Remove Goal").doClick());
             f.flush();
-            f.assertTooltip("Level: 1 → 25", null);
+            f.assertTooltip("Level: 1 → 25", "7,842 XP");
         }
         finally { f.stop(); }
     }
 
     @Test
-    void hoveringRebindsTooltipToRefreshedLabelAndClearsOnCompletionAndExit() throws Exception
+    void hoveringRebindsTooltipToRefreshedLabelAndUpdatesOnCompletion() throws Exception
     {
         Fixture f = new Fixture(25, 100_000L, 2_411);
         Field tooltipField = ActiveGoalsPanel.class.getDeclaredField("levelTooltip");
@@ -136,13 +136,80 @@ class ActiveGoalsCurrentLevelTest
             f.refresh();
             f.flush();
             SwingUtilities.invokeAndWait(() -> {
-                try { assertNull(hoveredField.get(f.panel)); }
+                try { assertEquals("test-goal", hoveredField.get(f.panel)); }
                 catch (IllegalAccessException e) { throw new AssertionError(e); }
                 assertFalse(tooltip.isVisible());
-                assertNull(findLabel(f.panel, "Level: 1 → 25").getToolTipText());
+                assertEquals("100,000 XP", findLabel(f.panel, "Level: 1 → 25").getToolTipText());
+                assertEquals("100,000 XP", tooltip.getTipText());
             });
         }
         finally { f.stop(); }
+    }
+
+    @Test
+    void completedXpTargetShowsGoalDifference() throws Exception
+    {
+        Fixture f = new Fixture(0, 100_000L, 110_000);
+        f.goal.completed = true;
+        try
+        {
+            f.start();
+            f.assertTooltip("Xp Target: 100,000", "100,000 XP");
+        }
+        finally { f.stop(); }
+    }
+
+    @Test
+    void completedHistoryTargetsShowDifferenceAndRebindOnRefresh() throws Exception
+    {
+        Fixture f = new Fixture(25, 100_000L, 2_411);
+        when(f.plugin.completedGoals()).thenReturn(List.of(
+            new CompletedGoalHistory.Entry("completed-level", Skill.MINING, 100, 7_842, 25, null, null),
+            new CompletedGoalHistory.Entry("completed-xp", Skill.MINING, 2_000, 100_000, 0, null, null)));
+        Field tooltipField = ActiveGoalsPanel.class.getDeclaredField("levelTooltip");
+        tooltipField.setAccessible(true);
+        Field hoveredField = ActiveGoalsPanel.class.getDeclaredField("hoveredLevelGoalId");
+        hoveredField.setAccessible(true);
+        JToolTip tooltip = (JToolTip) tooltipField.get(f.panel);
+        try
+        {
+            f.start();
+            SwingUtilities.invokeAndWait(() -> findToggle(f.panel, "Completed").doClick());
+            f.flush();
+            f.assertTooltip("Level: 2 → 25", "7,742 XP");
+            f.assertTooltip("Xp Target: 100,000", "98,000 XP");
+            SwingUtilities.invokeAndWait(() -> {
+                JLabel label = findLabel(f.panel, "Level: 2 → 25");
+                assertEquals("7,742 XP", label.getAccessibleContext().getAccessibleDescription());
+                label.dispatchEvent(new MouseEvent(label, MouseEvent.MOUSE_ENTERED, 0, 0, 1, 1, 0, false));
+                f.panel.requestRefresh();
+            });
+            f.flush();
+            SwingUtilities.invokeAndWait(() -> {
+                JLabel updated = findLabel(f.panel, "Level: 2 → 25");
+                assertSame(updated, tooltip.getComponent());
+                assertEquals("7,742 XP", tooltip.getTipText());
+                findToggle(f.panel, "Active").doClick();
+                try { assertNull(hoveredField.get(f.panel)); }
+                catch (IllegalAccessException e) { throw new AssertionError(e); }
+            });
+        }
+        finally { f.stop(); }
+    }
+
+    private static javax.swing.JToggleButton findToggle(Container container, String name)
+    {
+        for (Component child : container.getComponents())
+        {
+            if (child instanceof javax.swing.JToggleButton && name.equals(((javax.swing.JToggleButton) child).getText()))
+                return (javax.swing.JToggleButton) child;
+            if (child instanceof Container)
+            {
+                javax.swing.JToggleButton found = findToggle((Container) child, name);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private static JButton findButton(Container container, String accessibleName)

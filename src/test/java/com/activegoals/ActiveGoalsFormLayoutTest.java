@@ -25,6 +25,70 @@ import static org.mockito.Mockito.*;
 class ActiveGoalsFormLayoutTest
 {
     @Test
+    void emptyCompletedTabDoesNotShowActiveDashboard() throws Exception
+    {
+        ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
+        when(plugin.individualGoals()).thenReturn(java.util.Collections.emptyList());
+        when(plugin.completedGoals()).thenReturn(java.util.Collections.emptyList());
+        when(plugin.goalDataReady()).thenReturn(true);
+        doAnswer(call -> { call.<Runnable>getArgument(0).run(); return null; })
+            .when(plugin).runOnClientThread(any(Runnable.class));
+        ActiveGoalsPanel panel = new ActiveGoalsPanel(plugin, mock(SkillIconManager.class));
+        try
+        {
+            SwingUtilities.invokeAndWait(panel::start);
+            SwingUtilities.invokeAndWait(() -> descendants(panel, javax.swing.JToggleButton.class).stream()
+                .filter(button -> "Completed".equals(button.getText())).findFirst().orElseThrow().doClick(0));
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(hasLabel(panel, "No completed goals yet."));
+                assertTrue(hasLabel(panel, "Completed: 0 goals"));
+                assertFalse(hasLabel(panel, "Session Overview"));
+            });
+        }
+        finally { SwingUtilities.invokeAndWait(panel::stop); }
+    }
+
+    @Test
+    void completedTabShowsHistoryAndResetsToActiveForProfileChanges() throws Exception
+    {
+        ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
+        Client client = mock(Client.class);
+        when(plugin.individualGoals()).thenReturn(java.util.Collections.emptyList());
+        when(plugin.completedGoals()).thenReturn(java.util.List.of(
+            new CompletedGoalHistory.Entry("history-id", Skill.MINING, 1000, 2000, 0, null, null)));
+        when(plugin.getClient()).thenReturn(client);
+        when(plugin.goalDataReady()).thenReturn(true);
+        doAnswer(call -> { call.<Runnable>getArgument(0).run(); return null; })
+            .when(plugin).runOnClientThread(any(Runnable.class));
+        ActiveGoalsPanel panel = new ActiveGoalsPanel(plugin, mock(SkillIconManager.class));
+        try
+        {
+            SwingUtilities.invokeAndWait(panel::start);
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(hasLabel(panel, "Session Overview"));
+                descendants(panel, javax.swing.JToggleButton.class).stream()
+                    .filter(button -> "Completed".equals(button.getText())).findFirst().orElseThrow().doClick(0);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertFalse(hasLabel(panel, "Session Overview"));
+                assertTrue(hasLabel(panel, "Mining"));
+                assertTrue(hasLabel(panel, "Completed: 1 goal"));
+                assertTrue(hasLabel(panel, "Created:"));
+                assertTrue(hasLabel(panel, "Completed:"));
+                button(panel, "Remove completed goal").doClick(0);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(hasLabel(panel, "Remove this goal?"));
+                button(panel, "Cancel").doClick(0);
+            });
+            SwingUtilities.invokeAndWait(panel::clearGoalInteractionState);
+            SwingUtilities.invokeAndWait(() -> { });
+            SwingUtilities.invokeAndWait(() -> assertTrue(hasLabel(panel, "Session Overview")));
+        }
+        finally { SwingUtilities.invokeAndWait(panel::stop); }
+    }
+
+    @Test
     void completedStatusFitsBelowHeaderInEveryCardView() throws Exception
     {
         ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);

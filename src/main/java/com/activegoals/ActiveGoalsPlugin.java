@@ -87,6 +87,10 @@ public class ActiveGoalsPlugin extends Plugin
     private String knownSavedGoals;
     private String knownSavedCollapses;
     private String knownSavedCreationTimes;
+    private boolean historySaveError;
+    private String cachedHistoryProfile;
+    private String cachedHistoryValue;
+    private CompletedGoalHistory cachedHistory;
     private final ConcurrentLinkedQueue<ProfileConfigChange> pendingProfileChanges = new ConcurrentLinkedQueue<>();
     private final ThreadLocal<ProfileConfigWrite> writingProfileConfig = new ThreadLocal<>();
 
@@ -188,6 +192,103 @@ public class ActiveGoalsPlugin extends Plugin
     List<GoalTracker.Goal> individualGoals()
     {
         return individualGoals.goals();
+    }
+
+    synchronized boolean historySaveError() { return historySaveError; }
+
+    /** Return a defensive, newest-first snapshot, excluding goals still displayed on Active. */
+    synchronized List<CompletedGoalHistory.Entry> completedGoals()
+    {
+        if (!goalDataReady()) return Collections.emptyList();
+        try
+        {
+            CompletedGoalHistory history = readCompletedHistory();
+            List<CompletedGoalHistory.Entry> result = history.entries();
+            java.util.Set<String> activeIds = new java.util.HashSet<>();
+            for (GoalTracker.Goal goal : individualGoals.goals()) activeIds.add(goal.id);
+            result.removeIf(entry -> activeIds.contains(entry.id));
+            return result;
+        }
+        catch (RuntimeException ex)
+        {
+            historySaveError = true;
+            return Collections.emptyList();
+        }
+    }
+
+    private CompletedGoalHistory readCompletedHistory()
+    {
+        if (loadedRSProfileKey == null || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey()))
+            throw new IllegalStateException("Profile changed.");
+        String value = configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY);
+        if (cachedHistory == null || !Objects.equals(cachedHistoryProfile, loadedRSProfileKey)
+            || !Objects.equals(cachedHistoryValue, value))
+        {
+            cachedHistory = CompletedGoalHistory.decode(value);
+            cachedHistoryProfile = loadedRSProfileKey;
+            cachedHistoryValue = value;
+        }
+        return cachedHistory;
+    }
+
+    private boolean storeCompletedGoal(GoalTracker.Goal goal)
+    {
+        try
+        {
+            if (goal.skill == null) throw new IllegalStateException("Invalid completed goal.");
+            if (loadedRSProfileKey == null || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey()))
+                throw new IllegalStateException("Profile changed.");
+            CompletedGoalHistory current = readCompletedHistory();
+            String previous = cachedHistoryValue;
+            if (current.contains(goal.id)) { historySaveError = false; return true; }
+            CompletedGoalHistory history = CompletedGoalHistory.decode(previous);
+            history.add(CompletedGoalHistory.Entry.fromGoal(goal, goal.completedAtEpochMillis));
+            if (!Objects.equals(previous, configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY)))
+                throw new IllegalStateException("Completion history changed during save.");
+            String desired = history.encode();
+            writeProfileConfig(CompletedGoalHistory.KEY, desired);
+            if (!Objects.equals(desired, configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY)))
+                throw new IllegalStateException("Could not verify completion history save.");
+            cachedHistory = history;
+            cachedHistoryValue = desired;
+            cachedHistoryProfile = loadedRSProfileKey;
+            historySaveError = false;
+            return true;
+        }
+        catch (RuntimeException ex)
+        {
+            historySaveError = true;
+            return false;
+        }
+    }
+
+    synchronized void removeCompletedGoal(String id)
+    {
+        if (!goalDataReady() || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey()))
+            throw new IllegalStateException("Wait for your profile to load, then try again.");
+        try
+        {
+            CompletedGoalHistory current = readCompletedHistory();
+            String previous = cachedHistoryValue;
+            CompletedGoalHistory history = CompletedGoalHistory.decode(previous);
+            if (!current.contains(id)) return;
+            history.remove(id);
+            if (!Objects.equals(previous, configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY)))
+                throw new IllegalStateException("Completion history changed during removal.");
+            String desired = history.encode();
+            writeProfileConfig(CompletedGoalHistory.KEY, desired);
+            if (!Objects.equals(desired, configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY)))
+                throw new IllegalStateException("Could not verify completion history removal.");
+            cachedHistory = history;
+            cachedHistoryValue = desired;
+            cachedHistoryProfile = loadedRSProfileKey;
+            historySaveError = false;
+        }
+        catch (RuntimeException ex)
+        {
+            historySaveError = true;
+            throw new IllegalStateException("Could not update completed-goal history.", ex);
+        }
     }
 
     synchronized boolean goalDataReady()
@@ -309,8 +410,35 @@ public class ActiveGoalsPlugin extends Plugin
     {
         reconcileExternalGoals();
         if (!goalDataReady() || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey())) return;
+        boolean completed = individualGoals.goals().stream().anyMatch(goal -> goal.id.equals(id) && goal.completed);
+        if (completed)
+        {
+            try { readCompletedHistory(); }
+            catch (RuntimeException ex)
+            {
+                historySaveError = true;
+                throw new IllegalStateException("Could not update completed-goal history.", ex);
+            }
+        }
+        String before = individualGoals.encode();
+        GoalTracker rollback = GoalTracker.decode(before);
+        rollback.restoreCreationTimes(individualGoals.encodeCreationTimes());
+        rollback.restoreManualCollapses(individualGoals.encodeManualCollapses());
+        rollback.restoreSessionStats(individualGoals);
         individualGoals.remove(id);
-        saveIndividualGoals();
+        try
+        {
+            saveIndividualGoals();
+            if (completed && !Objects.equals(individualGoals.encode(),
+                configManager.getRSProfileConfiguration(CONFIG_GROUP, "individualGoals")))
+                throw new IllegalStateException("Could not verify active goal removal.");
+        }
+        catch (RuntimeException ex)
+        {
+            individualGoals = rollback;
+            throw ex;
+        }
+        if (completed) removeCompletedGoal(id);
         saveManualCollapses();
         saveCreationTimes();
     }
@@ -382,6 +510,7 @@ public class ActiveGoalsPlugin extends Plugin
         goalCardExpansionStartedNanos.clear();
         completedAtNanos.clear();
         individualGoalsLoaded = false;
+        historySaveError = false;
         navigationButton = NavigationButton.builder()
             .tooltip("Active Goals")
             .icon(createToolbarIcon())
@@ -482,6 +611,10 @@ public class ActiveGoalsPlugin extends Plugin
                 }
             }
             individualGoals = restored;
+            boolean historyFailed = false;
+            for (GoalTracker.Goal goal : individualGoals.goals())
+                if (goal.completed) historyFailed |= !storeCompletedGoal(goal);
+            if (historyFailed) historySaveError = true;
             if (completedChanged) saveIndividualGoals();
             if (collapseChanged) saveManualCollapses();
             profileSession++;
@@ -567,14 +700,21 @@ public class ActiveGoalsPlugin extends Plugin
             resumeSession(System.nanoTime());
             expireGoalExpansions(System.nanoTime());
             boolean removed = false;
+            boolean wasHistoryError = historySaveError;
+            boolean historyFailed = false;
             for (GoalTracker.Goal goal : new ArrayList<>(individualGoals.goals()))
             {
-                if (goal.completed && System.nanoTime() - goal.completedAtNanos >= COMPLETION_DISPLAY_NANOS)
+                if (!goal.completed) continue;
+                boolean stored = storeCompletedGoal(goal);
+                historyFailed |= !stored;
+                if (stored && System.nanoTime() - goal.completedAtNanos >= COMPLETION_DISPLAY_NANOS)
                 {
                     individualGoals.remove(goal.id);
                     removed = true;
                 }
             }
+            if (historyFailed) historySaveError = true;
+            if (wasHistoryError != historySaveError) activeGoalsPanel.requestRefresh();
             if (removed)
             {
                 saveIndividualGoals();
@@ -604,6 +744,7 @@ public class ActiveGoalsPlugin extends Plugin
         {
             agilityCourse.reset();
             mahoganyHomes.reset();
+            profileSession++;
             pauseSession(System.nanoTime());
             pauseIndividualGoals();
             individualGoals.clearTrainingActivity();
@@ -616,6 +757,7 @@ public class ActiveGoalsPlugin extends Plugin
             individualGoalsLoaded = false;
             loadedRSProfileKey = null;
             sessionStartNanos = 0;
+            activeGoalsPanel.clearGoalInteractionState();
         }
         trackedAccountHash = accountHash;
         if (!individualGoalsLoaded)
@@ -625,6 +767,7 @@ public class ActiveGoalsPlugin extends Plugin
             String saved = configManager.getRSProfileConfiguration(CONFIG_GROUP, "individualGoals");
             knownSavedGoals = saved;
             loadedRSProfileKey = profileKey;
+            historySaveError = false;
             GoalTracker cached = sessionGoals.get(sessionKey());
             individualGoals = GoalTracker.decode(saved);
             String creationTimes = configManager.getRSProfileConfiguration(CONFIG_GROUP, "goalCreationTimes");
@@ -635,14 +778,25 @@ public class ActiveGoalsPlugin extends Plugin
             individualGoals.restoreManualCollapses(collapsed);
             individualGoals.restoreSessionStats(cached);
             boolean removedCompleted = false;
+            boolean historyFailed = false;
             for (GoalTracker.Goal goal : new ArrayList<>(individualGoals.goals()))
             {
                 if (goal.completed && goal.completedAtNanos == 0)
                 {
-                    individualGoals.remove(goal.id);
-                    removedCompleted = true;
+                    if (storeCompletedGoal(goal))
+                    {
+                        individualGoals.remove(goal.id);
+                        removedCompleted = true;
+                    }
+                    else
+                    {
+                        historyFailed = true;
+                        goal.completedAtNanos = System.nanoTime();
+                        goal.expandedAtNanos = goal.completedAtNanos;
+                    }
                 }
             }
+            if (historyFailed) historySaveError = true;
             if (removedCompleted) saveCreationTimes();
             if (collapsed != null && !collapsed.equals(individualGoals.encodeManualCollapses()))
                 saveManualCollapses();
@@ -677,6 +831,7 @@ public class ActiveGoalsPlugin extends Plugin
                 goal.manuallyCollapsed = false;
                 goal.completedAtNanos = System.nanoTime();
                 goal.expandedAtNanos = goal.completedAtNanos;
+                storeCompletedGoal(goal);
                 changed = true;
                 if (wasManuallyCollapsed) saveManualCollapses();
             }
@@ -750,6 +905,16 @@ public class ActiveGoalsPlugin extends Plugin
             {
                 expireGoalExpansions(now);
                 boolean collapseChanged = individualGoals.gain(skill, xp, gain, now);
+                boolean historyFailed = false;
+                for (GoalTracker.Goal goal : individualGoals.goals())
+                {
+                    if (goal.completed && goal.completedAtNanos == now)
+                    {
+                        goal.completedAtEpochMillis = System.currentTimeMillis();
+                        historyFailed |= !storeCompletedGoal(goal);
+                    }
+                }
+                if (historyFailed) historySaveError = true;
                 individualGoals.recordTrainingGain(skill, now, getGoalOrderingActivitySeconds());
                 saveIndividualGoals();
                 if (collapseChanged) saveManualCollapses();

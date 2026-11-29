@@ -55,6 +55,7 @@ final class GoalTracker
             if (goal.completed && old.completed)
             {
                 goal.completedAtNanos = old.completedAtNanos;
+                goal.completedAtEpochMillis = old.completedAtEpochMillis;
                 goal.expandedAtNanos = old.expandedAtNanos;
             }
         }
@@ -271,6 +272,7 @@ final class GoalTracker
         long ratePeriodStartNanos;
         long expandedAtNanos;
         long completedAtNanos;
+        Long completedAtEpochMillis;
         boolean completed;
         boolean manuallyCollapsed;
         final Deque<Integer> samples = new ArrayDeque<>();
