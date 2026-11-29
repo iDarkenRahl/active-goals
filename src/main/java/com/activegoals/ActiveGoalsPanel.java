@@ -32,6 +32,7 @@ public class ActiveGoalsPanel extends PluginPanel
     private static final Color CARD = new Color(48, 43, 36);
     private static final Color GOLD = new Color(255, 214, 122);
     private static final Color TEXT = new Color(255, 255, 255);
+    private static final Color COMPLETED_GREEN = new Color(105, 210, 105);
     private static final Color MUTED = new Color(232, 225, 213);
     private static final DateTimeFormatter CREATION_TIME_FORMAT =
         DateTimeFormatter.ofPattern("d MMM uuuu, h:mm a", Locale.ENGLISH);
@@ -331,7 +332,7 @@ public class ActiveGoalsPanel extends PluginPanel
 
         JPanel header = new JPanel(new BorderLayout(5, 0));
         header.setOpaque(false);
-        JLabel skill = label(goal.skill.getName() + (goal.completed ? " — Completed" : ""), TEXT, Font.BOLD);
+        JLabel skill = label(goal.skill.getName(), TEXT, Font.BOLD);
         try
         {
             java.awt.image.BufferedImage img = icons.getSkillImage(goal.skill);
@@ -360,18 +361,29 @@ public class ActiveGoalsPanel extends PluginPanel
         clear.addActionListener(e -> showRemoveGoalConfirmation(goal));
         keepWhilePressed(clear);
         controls.add(clear);
-        JButton collapse = new JButton("−");
-        collapse.setToolTipText(goal.collapsed ? "Expand goal" : "Collapse goal");
-        collapse.getAccessibleContext().setAccessibleName(goal.collapsed ? "Expand goal" : "Collapse goal");
-        collapse.setMargin(new Insets(0, 4, 0, 4));
-        collapse.setEnabled(!confirming);
-        collapse.addActionListener(e -> applyPanelChange(actionSession, () ->
-            plugin.setIndividualGoalCollapsed(goal.id, !goal.collapsed)));
-        keepWhilePressed(collapse);
-        controls.add(collapse);
+        if (!goal.completed)
+        {
+            JButton collapse = new JButton("−");
+            collapse.setToolTipText(goal.collapsed ? "Expand goal" : "Collapse goal");
+            collapse.getAccessibleContext().setAccessibleName(goal.collapsed ? "Expand goal" : "Collapse goal");
+            collapse.setMargin(new Insets(0, 4, 0, 4));
+            collapse.setEnabled(!confirming);
+            collapse.addActionListener(e -> applyPanelChange(actionSession, () ->
+                plugin.setIndividualGoalCollapsed(goal.id, !goal.collapsed)));
+            keepWhilePressed(collapse);
+            controls.add(collapse);
+        }
         header.add(controls, BorderLayout.EAST);
         applyRuneLiteFont(controls);
         card.add(fullWidth(header));
+        if (goal.completed)
+        {
+            card.add(Box.createVerticalStrut(3));
+            JLabel completed = label("Completed", COMPLETED_GREEN, Font.BOLD);
+            completed.setIcon(completedIcon());
+            completed.setHorizontalTextPosition(SwingConstants.LEFT);
+            card.add(completed);
+        }
         if (confirming)
         {
             card.add(Box.createVerticalStrut(6));
@@ -401,7 +413,7 @@ public class ActiveGoalsPanel extends PluginPanel
             card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
             return card;
         }
-        if (goal.collapsed)
+        if (goal.collapsed && !goal.completed)
         {
             card.add(Box.createVerticalStrut(6));
             String endpoints = goal.hasCustomXpTarget
@@ -419,10 +431,13 @@ public class ActiveGoalsPanel extends PluginPanel
         card.add(Box.createVerticalStrut(6));
         card.add(goalTargetLabel(goal, goal.hasCustomXpTarget ? "Xp Target: " + fmt(goal.targetXp) :
             levelGoalText(goal)));
-        card.add(Box.createVerticalStrut(4));
-        card.add(infoRow("Goal Progress:", String.format("%.1f%%", goal.progress * 100)));
-        card.add(Box.createVerticalStrut(5));
-        card.add(goalProgressBar(goal));
+        if (!goal.completed)
+        {
+            card.add(Box.createVerticalStrut(4));
+            card.add(infoRow("Goal Progress:", String.format("%.1f%%", goal.progress * 100)));
+            card.add(Box.createVerticalStrut(5));
+            card.add(goalProgressBar(goal));
+        }
         card.add(Box.createVerticalStrut(9));
         JSeparator divider = new JSeparator();
         divider.setForeground(new Color(81, 72, 58));
@@ -430,6 +445,11 @@ public class ActiveGoalsPanel extends PluginPanel
         card.add(fullWidth(divider));
         card.add(Box.createVerticalStrut(5));
         card.add(infoRow("Created:", formatCreationTime(goal.createdAtEpochMillis)));
+        if (goal.completed)
+        {
+            card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
+            return card;
+        }
         card.add(Box.createVerticalStrut(5));
         card.add(infoRow("Current Xp:", fmt(goal.currentXp)));
         card.add(Box.createVerticalStrut(5));
@@ -1006,6 +1026,26 @@ public class ActiveGoalsPanel extends PluginPanel
                     g.drawLine(5, 10, 8, 10);
                     g.drawArc(0, 1, 6, 5, 90, 180);
                     g.drawArc(10, 10, 5, 4, 270, 180);
+                }
+                finally { g.dispose(); }
+            }
+        };
+    }
+
+    private static Icon completedIcon()
+    {
+        return new Icon()
+        {
+            @Override public int getIconWidth() { return 12; }
+            @Override public int getIconHeight() { return 12; }
+            @Override public void paintIcon(Component component, Graphics graphics, int x, int y)
+            {
+                Graphics2D g = (Graphics2D) graphics.create();
+                try
+                {
+                    g.setColor(COMPLETED_GREEN);
+                    g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.drawPolyline(new int[]{x + 1, x + 4, x + 11}, new int[]{y + 6, y + 9, y + 2}, 3);
                 }
                 finally { g.dispose(); }
             }
