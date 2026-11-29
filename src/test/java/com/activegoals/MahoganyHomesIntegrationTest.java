@@ -111,7 +111,7 @@ class MahoganyHomesIntegrationTest
     }
 
     @Test
-    void dashboardShowsHomesOrActionsAndCompletedGoalShowsZero() throws Exception
+    void dashboardShowsHomesOrActionsAndHidesEstimateWhenCompleted() throws Exception
     {
         ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
         Client client = mock(Client.class);
@@ -151,7 +151,9 @@ class MahoganyHomesIntegrationTest
             flush();
             SwingUtilities.invokeAndWait(() ->
             {
-                assertEquals("0", valueForRow(panel, "Homes Left:"));
+                assertNull(valueForRow(panel, "Homes Left:"));
+                assertNull(valueForRow(panel, "Actions Left:"));
+                assertNotNull(valueForRow(panel, "Created:"));
             });
         }
         finally { SwingUtilities.invokeAndWait(panel::stop); }

@@ -25,6 +25,92 @@ import static org.mockito.Mockito.*;
 class ActiveGoalsFormLayoutTest
 {
     @Test
+    void completedStatusFitsBelowHeaderInEveryCardView() throws Exception
+    {
+        ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
+        Client client = mock(Client.class);
+        GoalTracker tracker = new GoalTracker();
+        GoalTracker.Goal goal = tracker.add(Skill.CONSTRUCTION, 1000, 2000, 1);
+        goal.expandedAtNanos = 10_000_000_000L;
+        when(plugin.individualGoals()).thenReturn(tracker.goals());
+        when(plugin.getClient()).thenReturn(client);
+        when(plugin.goalDataReady()).thenReturn(true);
+        when(plugin.goalClockNanos()).thenReturn(11_000_000_000L);
+        when(plugin.getGoalCardExpansionSeconds()).thenReturn(60);
+        when(client.getSkillExperience(Skill.CONSTRUCTION)).thenReturn(2000);
+        doAnswer(call -> { call.<Runnable>getArgument(0).run(); return null; })
+            .when(plugin).runOnClientThread(any(Runnable.class));
+        ActiveGoalsPanel panel = new ActiveGoalsPanel(plugin, mock(SkillIconManager.class));
+        try
+        {
+            SwingUtilities.invokeAndWait(panel::start);
+            SwingUtilities.invokeAndWait(() -> {
+                assertFalse(hasLabel(panel, "Completed"));
+                assertTrue(hasLabel(panel, "Current Xp:"));
+                assertTrue(hasLabel(panel, "Goal Progress:"));
+                assertFalse(descendants(panel, javax.swing.JProgressBar.class).isEmpty());
+                goal.completed = true;
+                goal.completedAtNanos = 11_000_000_000L;
+                panel.requestRefresh();
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertCompletedHeaderFits(panel);
+                assertTrue(hasLabel(panel, "Created:"));
+                assertFalse(hasLabel(panel, "Goal Progress:"));
+                assertTrue(descendants(panel, javax.swing.JProgressBar.class).isEmpty());
+                assertFalse(hasLabel(panel, "Current Xp:"));
+                assertFalse(hasLabel(panel, "Xp Remaining:"));
+                assertFalse(hasLabel(panel, "Xp/hour:"));
+                assertFalse(hasLabel(panel, "Session Xp:"));
+                assertFalse(hasLabel(panel, "ETA:"));
+                assertTrue(descendants(panel, JButton.class).stream().noneMatch(button ->
+                    "Collapse goal".equals(button.getToolTipText()) || "Expand goal".equals(button.getToolTipText())));
+                goal.expandedAtNanos = 0;
+                panel.requestRefresh();
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertCompletedHeaderFits(panel);
+                assertTrue(hasLabel(panel, "Created:"));
+                button(panel, "Remove Goal").doClick(0);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(hasLabel(panel, "Remove this goal?"));
+                assertCompletedHeaderFits(panel);
+            });
+        }
+        finally
+        {
+            SwingUtilities.invokeAndWait(panel::stop);
+        }
+    }
+
+    private static void assertCompletedHeaderFits(ActiveGoalsPanel panel)
+    {
+        JLabel status = descendants(panel, JLabel.class).stream()
+            .filter(label -> "Completed".equals(label.getText())).findFirst().orElseThrow();
+        assertNotNull(status.getIcon(), "Completed status should show a check mark");
+        assertEquals(new java.awt.Color(105, 210, 105), status.getForeground());
+        Container card = status.getParent();
+        card.setSize(220, card.getPreferredSize().height);
+        layoutRecursively(card);
+        JLabel skill = descendants(card, JLabel.class).stream()
+            .filter(label -> "Construction".equals(label.getText())).findFirst().orElseThrow();
+        assertTrue(status.getWidth() >= status.getPreferredSize().width, "Completion text should fit");
+        assertTrue(status.getY() >= skill.getParent().getY() + skill.getParent().getHeight(),
+            "Completion status should be below the header");
+        for (JButton control : descendants(skill.getParent(), JButton.class))
+            assertTrue(control.getX() + control.getWidth() <= control.getParent().getWidth(),
+                "Header controls should fit");
+    }
+
+    private static void layoutRecursively(Container container)
+    {
+        container.doLayout();
+        for (Component child : container.getComponents())
+            if (child instanceof Container) layoutRecursively((Container) child);
+    }
+
+    @Test
     void staleCreateFormCannotCreateGoalAfterProfileSwitch() throws Exception
     {
         ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
@@ -415,7 +501,7 @@ class ActiveGoalsFormLayoutTest
     }
 
     @Test
-    void refreshKeepsOpenFormAndUpdatesCompletedGoalRate() throws Exception
+    void refreshKeepsOpenFormAndCompletedGoalSummary() throws Exception
     {
         ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
         Client client = mock(Client.class);
@@ -451,8 +537,9 @@ class ActiveGoalsFormLayoutTest
                 JTextField input = descendants(panel, JTextField.class).get(0);
                 assertEquals("12345", input.getText());
                 assertEquals(2, input.getCaretPosition());
-                assertTrue(descendants(panel, javax.swing.JLabel.class).stream()
-                    .anyMatch(label -> "30,000".equals(label.getText())));
+                assertTrue(hasLabel(panel, "Completed"));
+                assertTrue(hasLabel(panel, "Created:"));
+                assertFalse(hasLabel(panel, "Xp/hour:"));
             });
         }
         finally
