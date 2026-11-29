@@ -9,9 +9,10 @@ Active Goals is a RuneLite sidebar plugin for tracking Old School RuneScape skil
 * See progress, current XP, XP remaining, XP per hour, session XP, estimated actions left, and estimated time to completion.
 * View total XP gained and time elapsed in the session overview.
 * Edit or remove goals from the sidebar. Goals are saved separately for each character and game-mode profile.
+* Browse and remove completed goals in a separate, profile-specific Completed tab.
 * Automatically expand a goal when you gain XP in its skill, then collapse it after a configurable delay. Manually collapsed goals stay closed until you expand or edit them, or they are completed.
 * Move recently trained skills to the top when a new training activity starts.
-* Hover over a progress bar to see XP gained toward the goal, or an incomplete level goal's range to see your current XP-earned level. Expanded cards show a Created date.
+* Hover over a progress bar to see XP gained toward the goal, or an incomplete level goal's range to see your current XP-earned level. Hover over a completed goal's target to see the XP from its original start to its final target. Cards show their creation date; completed history also shows the completion date when known.
 
 ## Getting started
 
@@ -20,7 +21,7 @@ Active Goals is a RuneLite sidebar plugin for tracking Old School RuneScape skil
 3. Click **+**, choose a skill, and enter a level or XP target above your current XP.
 4. Create the goal and start training. Use the pencil to edit a goal or the trash can to remove it.
 
-Progress starts at your XP when the goal is created. Reaching the target marks the goal complete; completed goals remain visible briefly before being removed.
+Progress starts at your XP when the goal is created. Reaching the target marks the goal complete; it remains on the Active tab for about 60 seconds, then appears in the Completed tab. Completed history is saved for each character and game-mode profile.
 
 ## Settings and estimates
 
