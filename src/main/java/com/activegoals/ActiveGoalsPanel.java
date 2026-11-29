@@ -349,7 +349,7 @@ public class ActiveGoalsPanel extends PluginPanel
             int count = history.size();
             JPanel header = new JPanel(new BorderLayout(5, 0));
             header.setOpaque(false);
-            header.add(label("Completed: " + count + (count == 1 ? " goal" : " goals"), GOLD, Font.BOLD), BorderLayout.WEST);
+            header.add(label("Completed: " + count, GOLD, Font.BOLD), BorderLayout.WEST);
             header.add(Box.createRigidArea(new Dimension(0, newAddGoalButton().getPreferredSize().height)), BorderLayout.EAST);
             content.add(fullWidth(header));
             content.add(Box.createVerticalStrut(8));

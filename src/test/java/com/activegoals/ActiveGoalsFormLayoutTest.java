@@ -41,7 +41,7 @@ class ActiveGoalsFormLayoutTest
                 .filter(button -> "Completed".equals(button.getText())).findFirst().orElseThrow().doClick(0));
             SwingUtilities.invokeAndWait(() -> {
                 assertTrue(hasLabel(panel, "No completed goals yet."));
-                assertTrue(hasLabel(panel, "Completed: 0 goals"));
+                assertTrue(hasLabel(panel, "Completed: 0"));
                 assertFalse(hasLabel(panel, "Session Overview"));
             });
         }
@@ -72,7 +72,7 @@ class ActiveGoalsFormLayoutTest
             SwingUtilities.invokeAndWait(() -> {
                 assertFalse(hasLabel(panel, "Session Overview"));
                 assertTrue(hasLabel(panel, "Mining"));
-                assertTrue(hasLabel(panel, "Completed: 1 goal"));
+                assertTrue(hasLabel(panel, "Completed: 1"));
                 assertTrue(hasLabel(panel, "Created:"));
                 assertTrue(hasLabel(panel, "Completed:"));
                 button(panel, "Remove completed goal").doClick(0);
