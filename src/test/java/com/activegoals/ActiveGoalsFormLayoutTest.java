@@ -25,6 +25,72 @@ import static org.mockito.Mockito.*;
 class ActiveGoalsFormLayoutTest
 {
     @Test
+    void informationCardTogglesWhileLoggedOutAndRemainsOpenAcrossTabs() throws Exception
+    {
+        ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
+        when(plugin.individualGoals()).thenReturn(java.util.Collections.emptyList());
+        when(plugin.completedGoals()).thenReturn(java.util.Collections.emptyList());
+        when(plugin.goalDataReady()).thenReturn(false);
+        doAnswer(call -> { call.<Runnable>getArgument(0).run(); return null; })
+            .when(plugin).runOnClientThread(any(Runnable.class));
+        ActiveGoalsPanel panel = new ActiveGoalsPanel(plugin, mock(SkillIconManager.class));
+        try
+        {
+            SwingUtilities.invokeAndWait(panel::start);
+            SwingUtilities.invokeAndWait(() -> {
+                JButton info = button(panel, "Plugin information");
+                assertEquals("Plugin information", info.getAccessibleContext().getAccessibleName());
+                JLabel version = descendants(panel, JLabel.class).stream()
+                    .filter(label -> ("Version: " + ActiveGoalsConfig.VERSION).equals(label.getText()))
+                    .findFirst().orElseThrow();
+                version.setSize(version.getPreferredSize());
+                java.awt.image.BufferedImage textImage = new java.awt.image.BufferedImage(
+                    version.getWidth(), version.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                java.awt.Graphics2D graphics = textImage.createGraphics();
+                try
+                {
+                    graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+                        java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_LCD_HRGB);
+                    version.paint(graphics);
+                }
+                finally { graphics.dispose(); }
+                int paintedPixels = 0;
+                for (int y = 0; y < textImage.getHeight(); y++)
+                    for (int x = 0; x < textImage.getWidth(); x++)
+                    {
+                        int pixel = textImage.getRGB(x, y);
+                        if ((pixel >>> 24) != 0)
+                        {
+                            assertEquals(version.getForeground().getRGB(), pixel,
+                                "Information text should render in its configured color without color fringes");
+                            paintedPixels++;
+                        }
+                    }
+                assertTrue(paintedPixels > 0);
+                Container block = version.getParent().getParent();
+                assertFalse(block.isVisible());
+                info.doClick(0);
+                assertTrue(block.isVisible());
+                assertTrue(hasLabel(panel, "Plugins Created By: iDarkenRahl"));
+                assertTrue(hasLabel(panel, "- Active Goals"));
+                assertTrue(hasLabel(panel, "- Slayer Tracker"));
+                descendants(panel, javax.swing.JToggleButton.class).stream()
+                    .filter(tab -> "Completed".equals(tab.getText())).findFirst().orElseThrow().doClick(0);
+                assertTrue(block.isVisible());
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JLabel version = descendants(panel, JLabel.class).stream()
+                    .filter(label -> ("Version: " + ActiveGoalsConfig.VERSION).equals(label.getText()))
+                    .findFirst().orElseThrow();
+                assertTrue(version.getParent().getParent().isVisible());
+                button(panel, "Plugin information").doClick(0);
+                assertFalse(version.getParent().getParent().isVisible());
+            });
+        }
+        finally { SwingUtilities.invokeAndWait(panel::stop); }
+    }
+
+    @Test
     void emptyCompletedTabDoesNotShowActiveDashboard() throws Exception
     {
         ActiveGoalsPlugin plugin = mock(ActiveGoalsPlugin.class);
