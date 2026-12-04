@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Properties;
 import net.runelite.client.config.ConfigSection;
+import net.runelite.client.plugins.PluginDescriptor;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,6 +32,10 @@ class ActiveGoalsVersionTest
         assertTrue(version.matches("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)"),
             "Release version must use MAJOR.MINOR.PATCH");
         assertEquals(version, packagedMetadata.getProperty("version"));
+        String tags = hubMetadata.getProperty("tags");
+        assertNotNull(tags, "Plugin Hub metadata must declare tags");
+        assertEquals(tags, packagedMetadata.getProperty("tags"));
+        assertArrayEquals(tags.split(","), ActiveGoalsPlugin.class.getAnnotation(PluginDescriptor.class).tags());
 
         ConfigSection versionSection = ActiveGoalsConfig.class.getField("VERSION_SECTION")
             .getAnnotation(ConfigSection.class);
