@@ -87,7 +87,59 @@ public class ActiveGoalsPanel extends PluginPanel
         JLabel title = label("Active Goals", GOLD, Font.BOLD);
         title.setIcon(journalIcon());
         title.setIconTextGap(8);
-        top.add(centered(title));
+        title.setHorizontalAlignment(SwingConstants.CENTER);
+        JButton information = new JButton("i")
+        {
+            @Override protected void paintComponent(Graphics graphics)
+            {
+                Graphics2D g = (Graphics2D) graphics.create();
+                try
+                {
+                    g.setColor(new Color(29, 27, 24));
+                    g.fillRect(0, 0, getWidth(), getHeight());
+                }
+                finally { g.dispose(); }
+                super.paintComponent(graphics);
+            }
+        };
+        information.setFont(FontManager.getRunescapeFont());
+        information.setForeground(MUTED);
+        information.setContentAreaFilled(false);
+        information.setFocusPainted(false);
+        information.setBorder(BorderFactory.createLineBorder(new Color(18, 16, 14)));
+        information.setPreferredSize(new Dimension(19, 20));
+        information.setToolTipText("Plugin information");
+        information.getAccessibleContext().setAccessibleName("Plugin information");
+        information.setMargin(new Insets(0, 5, 0, 5));
+        JPanel titleRow = new JPanel(new BorderLayout());
+        titleRow.setOpaque(false);
+        titleRow.add(Box.createRigidArea(new Dimension(information.getPreferredSize().width, 0)), BorderLayout.WEST);
+        titleRow.add(title, BorderLayout.CENTER);
+        titleRow.add(information, BorderLayout.EAST);
+        top.add(fullWidth(titleRow));
+
+        JPanel infoCard = new JPanel();
+        infoCard.setLayout(new BoxLayout(infoCard, BoxLayout.Y_AXIS));
+        infoCard.setBackground(CARD);
+        infoCard.setBorder(new EmptyBorder(8, 7, 8, 7));
+        infoCard.add(informationLabel("Version: " + ActiveGoalsConfig.VERSION));
+        infoCard.add(Box.createVerticalStrut(6));
+        infoCard.add(informationLabel("Plugins Created By: iDarkenRahl"));
+        infoCard.add(informationLabel("- Active Goals"));
+        infoCard.add(informationLabel("- Slayer Tracker"));
+        infoCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, infoCard.getPreferredSize().height));
+        JPanel infoBlock = new JPanel();
+        infoBlock.setLayout(new BoxLayout(infoBlock, BoxLayout.Y_AXIS));
+        infoBlock.setOpaque(false);
+        infoBlock.add(Box.createVerticalStrut(6));
+        infoBlock.add(infoCard);
+        infoBlock.setVisible(false);
+        information.addActionListener(e -> {
+            infoBlock.setVisible(!infoBlock.isVisible());
+            top.revalidate();
+            top.repaint();
+        });
+        top.add(fullWidth(infoBlock));
         JPanel tabs = new JPanel(new GridLayout(1, 2, 4, 0));
         tabs.setOpaque(false);
         ButtonGroup tabGroup = new ButtonGroup();
@@ -826,14 +878,6 @@ public class ActiveGoalsPanel extends PluginPanel
         return component;
     }
 
-    private static JPanel centered(JLabel label)
-    {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
-        row.setOpaque(false);
-        row.add(label);
-        return fullWidth(row);
-    }
-
     private void keepWhilePressed(JButton button)
     {
         button.setRolloverEnabled(true);
@@ -1153,6 +1197,29 @@ public class ActiveGoalsPanel extends PluginPanel
             g.setColor(TRACK);
             g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
         }
+    }
+
+    private static JLabel informationLabel(String value)
+    {
+        JLabel result = new JLabel(value)
+        {
+            @Override protected void paintComponent(Graphics graphics)
+            {
+                Graphics2D g = (Graphics2D) graphics.create();
+                try
+                {
+                    g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+                    g.setFont(getFont());
+                    g.setColor(getForeground());
+                    g.drawString(getText(), getInsets().left, getBaseline(getWidth(), getHeight()));
+                }
+                finally { g.dispose(); }
+            }
+        };
+        result.setForeground(MUTED);
+        result.setFont(FontManager.getRunescapeFont());
+        result.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return result;
     }
 
     private static JLabel label(String value, Color color, int style)

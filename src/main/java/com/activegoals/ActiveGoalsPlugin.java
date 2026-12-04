@@ -48,7 +48,7 @@ import java.util.Collections;
 @PluginDescriptor(
     name = "Active Goals",
     description = "Active Goals: skill goals, Xp rates, session stats and completion estimates.",
-    tags = {"skill", "xp", "target", "level", "sidebar"}
+    tags = {"skill", "xp", "target", "level", "goals", "progress", "sidebar", "tracker", "skilling", "history", "completion", "statistics"}
 )
 public class ActiveGoalsPlugin extends Plugin
 {
