@@ -2,7 +2,6 @@ package com.activegoals;
 
 import java.lang.reflect.Field;
 import net.runelite.api.Skill;
-import net.runelite.api.Client;
 import net.runelite.client.config.ConfigManager;
 import org.junit.jupiter.api.Test;
 
@@ -89,16 +88,11 @@ class ActiveGoalsGoalCardExpansionTest
 
     @Test
     void settingAnXpTargetStartsTheNewGoalGracePeriod()
-        throws Exception
     {
-        ActiveGoalsPlugin plugin = pluginWithConfig(mock(ConfigManager.class));
-
-        Field client = ActiveGoalsPlugin.class.getDeclaredField("client");
-        client.setAccessible(true);
-        client.set(plugin, mock(Client.class));
-        plugin.setXpTarget(Skill.AGILITY, 100_000L);
-
-        assertFalse(plugin.isGoalCollapsed(Skill.AGILITY));
+        GoalTracker tracker = new GoalTracker();
+        GoalTracker.Goal goal = tracker.add(Skill.AGILITY, 0, 100_000L, 123L);
+        assertEquals(123L, goal.expandedAtNanos);
+        assertTrue(ActiveGoalsPlugin.isWithinGoalCardExpansionWindow(goal.expandedAtNanos, 124L, 300));
     }
 
     private static ActiveGoalsPlugin pluginWithConfig(ConfigManager config) throws Exception

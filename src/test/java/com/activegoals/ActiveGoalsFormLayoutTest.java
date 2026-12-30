@@ -265,7 +265,16 @@ class ActiveGoalsFormLayoutTest
             });
             SwingUtilities.invokeAndWait(() -> { });
             verify(plugin, never()).addIndividualGoal(any(), anyInt(), anyLong());
-            assertFalse(hasLabel(panel, "Profile changed."));
+            SwingUtilities.invokeAndWait(() -> {
+                assertFalse(hasLabel(panel, "Profile changed."));
+                assertTrue(descendants(panel, JTextField.class).isEmpty());
+                assertTrue(button(panel, "Add Goal").isEnabled());
+                button(panel, "Add Goal").doClick(0);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(button(panel, "Create Goal").isEnabled());
+                assertTrue(button(panel, "Cancel").isEnabled());
+            });
         }
         finally
         {

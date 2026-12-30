@@ -895,55 +895,6 @@ public class ActiveGoalsPanel extends PluginPanel
         });
     }
 
-    private void configureXpTarget(Skill skill)
-    {
-        String value = ActiveGoalsDialogs.promptText(this,
-            "Enter an exact Xp goal (1–200,000,000) for " + skill.getName() + ":",
-            "Set " + skill.getName() + " Xp Target",
-            plugin.hasCustomXpTarget(skill) ? String.valueOf(plugin.getTargetXp(skill)) : "");
-        if (value == null) return;
-        try
-        {
-            long xp = Long.parseLong(value.trim().replace(",", ""));
-            if (xp < 1 || xp > 200_000_000L) throw new NumberFormatException();
-            applyPanelChange(plugin.goalActionSession(), () ->
-            {
-                try
-                {
-                    plugin.setXpTarget(skill, xp);
-                }
-                catch (IllegalArgumentException ex)
-                {
-                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this,
-                        "Target must be above your current Xp and the goal must not be completed.",
-                        "Invalid Xp Target", JOptionPane.WARNING_MESSAGE));
-                }
-            });
-        }
-        catch (NumberFormatException ex)
-        {
-            JOptionPane.showMessageDialog(this, "Enter a valid Xp amount from 1 to 200,000,000.",
-                "Invalid Xp Target", JOptionPane.WARNING_MESSAGE);
-        }
-    }
-
-    private void chooseSkill()
-    {
-        List<SkillChoice> skills = new ArrayList<>();
-        SkillChoice initial = null;
-        for (Skill skill : Skill.values())
-        {
-            if (skill == Skill.OVERALL) continue;
-            SkillChoice option = new SkillChoice(skill);
-            skills.add(option);
-            if (skill == Skill.AGILITY) initial = option;
-        }
-        skills.sort(Comparator.comparing(choice -> choice.skill.getName(), String.CASE_INSENSITIVE_ORDER));
-        SkillChoice chosen = ActiveGoalsDialogs.choose(this, "Choose a skill:",
-            "Add Active Goals Goal", skills.toArray(new SkillChoice[0]), initial);
-        if (chosen != null) plugin.showLevelTargetDialog(chosen.skill);
-    }
-
     private void openGoalForm(GoalSnapshot goal, long actionSession)
     {
         if (goalForm != null || confirmingRemovalId != null) return;
@@ -1056,7 +1007,12 @@ public class ActiveGoalsPanel extends PluginPanel
                 {
                     SwingUtilities.invokeLater(() ->
                     {
-                        if (goalForm != form || actionSession != plugin.goalActionSession()) return;
+                        if (goalForm != form) return;
+                        if (actionSession != plugin.goalActionSession())
+                        {
+                            closeGoalForm();
+                            return;
+                        }
                         error.setText(ex.getMessage());
                         submit.setEnabled(true);
                         cancel.setEnabled(true);
@@ -1117,17 +1073,6 @@ public class ActiveGoalsPanel extends PluginPanel
     private static String currentLevelText(int xp)
     {
         return "Current level: " + ActiveGoalsPlugin.virtualLevelForXp(Math.max(0, xp));
-    }
-
-    /** Display-friendly wrapper; never changes RuneLite's Skill enum identifiers. */
-    private static final class SkillChoice
-    {
-        private final Skill skill;
-
-        private SkillChoice(Skill skill) { this.skill = skill; }
-
-        @Override
-        public String toString() { return skill.getName(); }
     }
 
     /** Keep goal cards within the viewport instead of letting their preferred width clip the sidebar. */
