@@ -123,6 +123,124 @@ class CompletedGoalHistoryTest
         assertEquals("first", restarted.plugin.completedGoals().get(0).id);
     }
 
+    @Test
+    void conflictingHistorySurvivesCompletionRetryAndRestart() throws Exception
+    {
+        Fixture f = new Fixture();
+        f.profile("a").put("individualGoals", "first,MINING,0,1200,0,false;other,FISHING,10,900,0,false");
+        f.profile("a").put("goalCreationTimes", "first,300;other,400");
+        String history = "v1;first,MINING,0,1100,0,100,200;older,FISHING,10,800,0,,";
+        f.profile("a").put(CompletedGoalHistory.KEY, history);
+        f.start();
+        f.rejectHistoryWrites = true;
+        f.complete();
+        assertEquals(history, f.profile("a").get(CompletedGoalHistory.KEY));
+        assertTrue(f.plugin.historySaveError());
+        assertEquals(2, f.plugin.individualGoals().size());
+        f.plugin.completedGoals();
+        assertTrue(f.plugin.historySaveError(), "Reading old history cannot resolve a failed write");
+
+        f.rejectHistoryWrites = false;
+        f.plugin.onGameTick(new GameTick());
+        f.plugin.onGameTick(new GameTick());
+        assertFalse(f.plugin.historySaveError());
+        assertEquals(2, f.plugin.completedGoals().size(), "Only the new completion is still on Active");
+        Fixture restarted = new Fixture(f.profiles);
+        restarted.start();
+        List<CompletedGoalHistory.Entry> entries = restarted.plugin.completedGoals();
+        assertEquals(3, entries.size());
+        assertEquals(1200, entries.get(0).targetXp);
+        assertEquals(300L, entries.get(0).createdAtEpochMillis);
+        assertNotNull(entries.get(0).completedAtEpochMillis);
+        assertEquals(1100, entries.get(1).targetXp);
+        assertEquals(100L, entries.get(1).createdAtEpochMillis);
+        assertEquals(200L, entries.get(1).completedAtEpochMillis);
+        assertNotEquals(entries.get(0).id, entries.get(1).id);
+        assertEquals("older", entries.get(2).id);
+        assertEquals("other,FISHING,10,900,0,false", f.profile("a").get("individualGoals"));
+        assertEquals("other,400", f.profile("a").get("goalCreationTimes"));
+    }
+
+    @Test
+    void repairedHistoryClearsReadWarningWithoutAnotherCompletion() throws Exception
+    {
+        Fixture f = new Fixture();
+        f.start();
+        f.profile("a").put(CompletedGoalHistory.KEY, "future-version");
+        assertTrue(f.plugin.completedGoals().isEmpty());
+        assertTrue(f.plugin.historySaveError());
+        f.profile("a").put(CompletedGoalHistory.KEY, "v1;first,MINING,0,1200,0,,");
+        assertEquals(1, f.plugin.completedGoals().size());
+        assertFalse(f.plugin.historySaveError());
+    }
+
+    @Test
+    void unreadableGoalAndMetadataSurviveOtherEditsAndRestart() throws Exception
+    {
+        Fixture f = new Fixture();
+        String unreadable = "future,NEW_SKILL,0,2345,0,false,extra";
+        String saved = unreadable + ";keep,MINING,0,3000,0,false";
+        f.profile("a").put("individualGoals", saved);
+        f.profile("a").put("goalCreationTimes", "future,123;keep,456");
+        f.profile("a").put("manuallyCollapsedGoals", "future;keep");
+        f.start();
+        assertEquals(saved, f.profile("a").get("individualGoals"));
+        f.plugin.editIndividualGoal("keep", 0, 4000);
+        Fixture restarted = new Fixture(f.profiles);
+        restarted.start();
+        assertEquals(unreadable + ";keep,MINING,0,4000,0,false", f.profile("a").get("individualGoals"));
+        assertTrue(f.profile("a").get("goalCreationTimes").contains("future,123"));
+        assertEquals("future", f.profile("a").get("manuallyCollapsedGoals"));
+        GoalTracker.Goal placeholder = restarted.plugin.individualGoals().get(0);
+        assertNull(placeholder.skill);
+        restarted.plugin.removeIndividualGoal(placeholder.id);
+        assertEquals("keep,MINING,0,4000,0,false", f.profile("a").get("individualGoals"));
+        assertFalse(f.profile("a").get("goalCreationTimes").contains("future"));
+        assertEquals("", f.profile("a").get("manuallyCollapsedGoals"));
+    }
+
+    @Test
+    void removingAnUnsavedCompletionCannotDeleteConflictingHistory() throws Exception
+    {
+        Fixture f = new Fixture();
+        String history = "v1;first,FISHING,0,1200,0,100,200";
+        f.profile("a").put("individualGoals", "first,MINING,0,1200,0,false");
+        f.profile("a").put(CompletedGoalHistory.KEY, history);
+        f.start();
+        f.rejectHistoryWrites = true;
+        f.complete();
+        assertEquals(Skill.FISHING, f.plugin.completedGoals().get(0).skill);
+        f.rejectHistoryWrites = false;
+        f.plugin.removeIndividualGoal("first");
+        assertEquals(history, f.profile("a").get(CompletedGoalHistory.KEY));
+        assertTrue(f.plugin.individualGoals().isEmpty());
+        assertFalse(f.plugin.historySaveError());
+    }
+
+    @Test
+    void unknownDatesDoNotDuplicateAnOlderCompletionOrEraseKnownDates() throws Exception
+    {
+        Fixture f = new Fixture();
+        f.profile("a").put("individualGoals", "first,MINING,0,1200,0,true");
+        f.profile("a").put("goalCreationTimes", "first,100");
+        f.profile("a").put(CompletedGoalHistory.KEY, "v1;first,MINING,0,1200,0,,200");
+        f.start();
+        assertEquals("v1;first,MINING,0,1200,0,100,200", f.profile("a").get(CompletedGoalHistory.KEY));
+        assertEquals(1, f.plugin.completedGoals().size());
+    }
+
+    @Test
+    void unreadableRecordsCannotDisplaceValidIdentities()
+    {
+        String saved = ";same,UNKNOWN,0,2345,0,false;same,MINING,0,3000,0,false;old,!CORRUPTED;";
+        GoalTracker tracker = GoalTracker.decode(saved);
+        assertEquals(saved, tracker.encode());
+        assertEquals("same", tracker.goals().get(2).id);
+        assertNotEquals("same", tracker.goals().get(1).id);
+        tracker.remove(tracker.goals().get(1).id);
+        assertEquals(";same,MINING,0,3000,0,false;old,!CORRUPTED;", tracker.encode());
+    }
+
     private static final class Fixture
     {
         final Map<String, Map<String, String>> profiles;

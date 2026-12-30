@@ -12,6 +12,8 @@ import net.runelite.client.events.RuneScapeProfileChanged;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,8 +31,6 @@ import net.runelite.api.ItemContainer;
 import net.runelite.api.ItemID;
 import net.runelite.client.util.Text;
 import javax.inject.Inject;
-import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
 
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
@@ -74,7 +74,6 @@ public class ActiveGoalsPlugin extends Plugin
     private final Map<Skill, Deque<Integer>> recentXpGainSamples = new EnumMap<>(Skill.class);
     private static final int ACTION_SAMPLE_LIMIT = 20;
     private final Map<Skill, Long> goalCardExpansionStartedNanos = new EnumMap<>(Skill.class);
-    private final Map<Skill, Long> completedAtNanos = new EnumMap<>(Skill.class);
     private GoalTracker individualGoals = new GoalTracker();
     private boolean individualGoalsLoaded;
     private volatile String loadedRSProfileKey;
@@ -87,7 +86,9 @@ public class ActiveGoalsPlugin extends Plugin
     private String knownSavedGoals;
     private String knownSavedCollapses;
     private String knownSavedCreationTimes;
-    private boolean historySaveError;
+    private boolean historyReadError;
+    private final Set<String> failedHistorySaves = new HashSet<>();
+    private final Set<String> failedHistoryRemovals = new HashSet<>();
     private String cachedHistoryProfile;
     private String cachedHistoryValue;
     private CompletedGoalHistory cachedHistory;
@@ -194,7 +195,10 @@ public class ActiveGoalsPlugin extends Plugin
         return individualGoals.goals();
     }
 
-    synchronized boolean historySaveError() { return historySaveError; }
+    synchronized boolean historySaveError()
+    {
+        return historyReadError || !failedHistorySaves.isEmpty() || !failedHistoryRemovals.isEmpty();
+    }
 
     /** Return a defensive, newest-first snapshot, excluding goals still displayed on Active. */
     synchronized List<CompletedGoalHistory.Entry> completedGoals()
@@ -204,14 +208,15 @@ public class ActiveGoalsPlugin extends Plugin
         {
             CompletedGoalHistory history = readCompletedHistory();
             List<CompletedGoalHistory.Entry> result = history.entries();
-            java.util.Set<String> activeIds = new java.util.HashSet<>();
-            for (GoalTracker.Goal goal : individualGoals.goals()) activeIds.add(goal.id);
+            Set<String> activeIds = new HashSet<>();
+            for (GoalTracker.Goal goal : individualGoals.goals())
+                if (goal.completed && history.matches(goal)) activeIds.add(goal.id);
             result.removeIf(entry -> activeIds.contains(entry.id));
             return result;
         }
         catch (RuntimeException ex)
         {
-            historySaveError = true;
+            historyReadError = true;
             return Collections.emptyList();
         }
     }
@@ -220,6 +225,7 @@ public class ActiveGoalsPlugin extends Plugin
     {
         if (loadedRSProfileKey == null || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey()))
             throw new IllegalStateException("Profile changed.");
+        historyReadError = true;
         String value = configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY);
         if (cachedHistory == null || !Objects.equals(cachedHistoryProfile, loadedRSProfileKey)
             || !Objects.equals(cachedHistoryValue, value))
@@ -228,6 +234,8 @@ public class ActiveGoalsPlugin extends Plugin
             cachedHistoryProfile = loadedRSProfileKey;
             cachedHistoryValue = value;
         }
+        historyReadError = false;
+        failedHistoryRemovals.removeIf(id -> !cachedHistory.contains(id));
         return cachedHistory;
     }
 
@@ -240,9 +248,13 @@ public class ActiveGoalsPlugin extends Plugin
                 throw new IllegalStateException("Profile changed.");
             CompletedGoalHistory current = readCompletedHistory();
             String previous = cachedHistoryValue;
-            if (current.contains(goal.id)) { historySaveError = false; return true; }
+            if (current.alreadySaved(goal))
+            {
+                failedHistorySaves.remove(goal.id);
+                return true;
+            }
             CompletedGoalHistory history = CompletedGoalHistory.decode(previous);
-            history.add(CompletedGoalHistory.Entry.fromGoal(goal, goal.completedAtEpochMillis));
+            history.record(goal);
             if (!Objects.equals(previous, configManager.getRSProfileConfiguration(CONFIG_GROUP, CompletedGoalHistory.KEY)))
                 throw new IllegalStateException("Completion history changed during save.");
             String desired = history.encode();
@@ -252,12 +264,12 @@ public class ActiveGoalsPlugin extends Plugin
             cachedHistory = history;
             cachedHistoryValue = desired;
             cachedHistoryProfile = loadedRSProfileKey;
-            historySaveError = false;
+            failedHistorySaves.remove(goal.id);
             return true;
         }
         catch (RuntimeException ex)
         {
-            historySaveError = true;
+            failedHistorySaves.add(goal.id);
             return false;
         }
     }
@@ -282,11 +294,11 @@ public class ActiveGoalsPlugin extends Plugin
             cachedHistory = history;
             cachedHistoryValue = desired;
             cachedHistoryProfile = loadedRSProfileKey;
-            historySaveError = false;
+            failedHistoryRemovals.remove(id);
         }
         catch (RuntimeException ex)
         {
-            historySaveError = true;
+            if (!historyReadError) failedHistoryRemovals.add(id);
             throw new IllegalStateException("Could not update completed-goal history.", ex);
         }
     }
@@ -410,13 +422,17 @@ public class ActiveGoalsPlugin extends Plugin
     {
         reconcileExternalGoals();
         if (!goalDataReady() || !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey())) return;
-        boolean completed = individualGoals.goals().stream().anyMatch(goal -> goal.id.equals(id) && goal.completed);
-        if (completed)
+        GoalTracker.Goal selected = individualGoals.goals().stream()
+            .filter(goal -> goal.id.equals(id)).findFirst().orElse(null);
+        if (selected == null) return;
+        boolean removeHistory = false;
+        if (selected.completed)
         {
-            try { readCompletedHistory(); }
+            // An unsuccessful save may have left a different completion under this ID.
+            try { removeHistory = readCompletedHistory().matches(selected); }
             catch (RuntimeException ex)
             {
-                historySaveError = true;
+                historyReadError = true;
                 throw new IllegalStateException("Could not update completed-goal history.", ex);
             }
         }
@@ -429,7 +445,7 @@ public class ActiveGoalsPlugin extends Plugin
         try
         {
             saveIndividualGoals();
-            if (completed && !Objects.equals(individualGoals.encode(),
+            if (selected.completed && !Objects.equals(individualGoals.encode(),
                 configManager.getRSProfileConfiguration(CONFIG_GROUP, "individualGoals")))
                 throw new IllegalStateException("Could not verify active goal removal.");
         }
@@ -438,7 +454,8 @@ public class ActiveGoalsPlugin extends Plugin
             individualGoals = rollback;
             throw ex;
         }
-        if (completed) removeCompletedGoal(id);
+        failedHistorySaves.remove(id);
+        if (removeHistory) removeCompletedGoal(id);
         saveManualCollapses();
         saveCreationTimes();
     }
@@ -508,9 +525,10 @@ public class ActiveGoalsPlugin extends Plugin
         clearSessionOverviewXp();
         clearActionSamples();
         goalCardExpansionStartedNanos.clear();
-        completedAtNanos.clear();
         individualGoalsLoaded = false;
-        historySaveError = false;
+        historyReadError = false;
+        failedHistorySaves.clear();
+        failedHistoryRemovals.clear();
         navigationButton = NavigationButton.builder()
             .tooltip("Active Goals")
             .icon(createToolbarIcon())
@@ -611,10 +629,9 @@ public class ActiveGoalsPlugin extends Plugin
                 }
             }
             individualGoals = restored;
-            boolean historyFailed = false;
+            failedHistorySaves.clear();
             for (GoalTracker.Goal goal : individualGoals.goals())
-                if (goal.completed) historyFailed |= !storeCompletedGoal(goal);
-            if (historyFailed) historySaveError = true;
+                if (goal.completed) storeCompletedGoal(goal);
             if (completedChanged) saveIndividualGoals();
             if (collapseChanged) saveManualCollapses();
             profileSession++;
@@ -647,7 +664,6 @@ public class ActiveGoalsPlugin extends Plugin
             clearSessionOverviewXp();
             clearActionSamples();
             goalCardExpansionStartedNanos.clear();
-            completedAtNanos.clear();
             sessionStartNanos = 0;
             activeGoalsPanel.clearGoalInteractionState();
         }
@@ -700,34 +716,23 @@ public class ActiveGoalsPlugin extends Plugin
             resumeSession(System.nanoTime());
             expireGoalExpansions(System.nanoTime());
             boolean removed = false;
-            boolean wasHistoryError = historySaveError;
-            boolean historyFailed = false;
+            boolean wasHistoryError = historySaveError();
             for (GoalTracker.Goal goal : new ArrayList<>(individualGoals.goals()))
             {
                 if (!goal.completed) continue;
                 boolean stored = storeCompletedGoal(goal);
-                historyFailed |= !stored;
                 if (stored && System.nanoTime() - goal.completedAtNanos >= COMPLETION_DISPLAY_NANOS)
                 {
                     individualGoals.remove(goal.id);
                     removed = true;
                 }
             }
-            if (historyFailed) historySaveError = true;
-            if (wasHistoryError != historySaveError) activeGoalsPanel.requestRefresh();
+            if (wasHistoryError != historySaveError()) activeGoalsPanel.requestRefresh();
             if (removed)
             {
                 saveIndividualGoals();
                 saveCreationTimes();
                 activeGoalsPanel.requestRefresh();
-            }
-            for (Skill skill : new ArrayList<>(completedAtNanos.keySet()))
-            {
-                if (System.nanoTime() - completedAtNanos.get(skill) >= COMPLETION_DISPLAY_NANOS)
-                {
-                    clearTarget(skill);
-                    activeGoalsPanel.requestRefresh();
-                }
             }
             return;
         }
@@ -740,7 +745,8 @@ public class ActiveGoalsPlugin extends Plugin
         }
 
         long accountHash = client.getAccountHash();
-        if (trackedAccountHash != null && trackedAccountHash != accountHash)
+        if ((trackedAccountHash != null && trackedAccountHash != accountHash)
+            || (individualGoalsLoaded && !Objects.equals(loadedRSProfileKey, configManager.getRSProfileKey())))
         {
             agilityCourse.reset();
             mahoganyHomes.reset();
@@ -753,7 +759,6 @@ public class ActiveGoalsPlugin extends Plugin
             clearSessionOverviewXp();
             clearActionSamples();
             goalCardExpansionStartedNanos.clear();
-            completedAtNanos.clear();
             individualGoalsLoaded = false;
             loadedRSProfileKey = null;
             sessionStartNanos = 0;
@@ -767,7 +772,9 @@ public class ActiveGoalsPlugin extends Plugin
             String saved = configManager.getRSProfileConfiguration(CONFIG_GROUP, "individualGoals");
             knownSavedGoals = saved;
             loadedRSProfileKey = profileKey;
-            historySaveError = false;
+            historyReadError = false;
+            failedHistorySaves.clear();
+            failedHistoryRemovals.clear();
             GoalTracker cached = sessionGoals.get(sessionKey());
             individualGoals = GoalTracker.decode(saved);
             String creationTimes = configManager.getRSProfileConfiguration(CONFIG_GROUP, "goalCreationTimes");
@@ -778,7 +785,6 @@ public class ActiveGoalsPlugin extends Plugin
             individualGoals.restoreManualCollapses(collapsed);
             individualGoals.restoreSessionStats(cached);
             boolean removedCompleted = false;
-            boolean historyFailed = false;
             for (GoalTracker.Goal goal : new ArrayList<>(individualGoals.goals()))
             {
                 if (goal.completed && goal.completedAtNanos == 0)
@@ -790,13 +796,11 @@ public class ActiveGoalsPlugin extends Plugin
                     }
                     else
                     {
-                        historyFailed = true;
                         goal.completedAtNanos = System.nanoTime();
                         goal.expandedAtNanos = goal.completedAtNanos;
                     }
                 }
             }
-            if (historyFailed) historySaveError = true;
             if (removedCompleted) saveCreationTimes();
             if (collapsed != null && !collapsed.equals(individualGoals.encodeManualCollapses()))
                 saveManualCollapses();
@@ -807,6 +811,9 @@ public class ActiveGoalsPlugin extends Plugin
         sessionOverviewXp.putAll(sessionXpByProfile.getOrDefault(sessionKey(), Collections.emptyMap()));
         resumeSession(System.nanoTime());
         resumeIndividualGoals(System.nanoTime());
+        // Hops keep the tracker, but profile changes were deferred until the baseline was ready.
+        // Apply them before an XP check can save stale goals or archive a removed target.
+        reconcileExternalGoals();
         lastXp.clear();
         for (Skill skill : Skill.values())
         {
@@ -838,32 +845,6 @@ public class ActiveGoalsPlugin extends Plugin
         }
         if (changed) saveIndividualGoals();
         activeGoalsPanel.requestRefresh();
-    }
-
-    private void loadIndividualGoals()
-    {
-        String saved = configManager.getConfiguration(CONFIG_GROUP, "individualGoals");
-        if (saved != null)
-        {
-            individualGoals = GoalTracker.decode(saved);
-        }
-        else
-        {
-            GoalTracker migrated = new GoalTracker();
-            for (Skill skill : getOrderedSkills())
-            {
-                long target = getTargetXp(skill);
-                int current = client.getSkillExperience(skill);
-                if (target <= 0 || current < 0) continue;
-                int start = getIntSetting("goalStartXp." + skill.name(), current);
-                GoalTracker.Goal goal = migrated.restore(java.util.UUID.randomUUID().toString(),
-                    skill, start, target, hasCustomXpTarget(skill) ? 0 : getTargetLevel(skill));
-                goal.completed = getBooleanSetting("completed." + skill.name(), false);
-            }
-            individualGoals = migrated;
-            configManager.setConfiguration(CONFIG_GROUP, "individualGoals", individualGoals.encode());
-        }
-        individualGoalsLoaded = true;
     }
 
     @Subscribe
@@ -905,22 +886,18 @@ public class ActiveGoalsPlugin extends Plugin
             {
                 expireGoalExpansions(now);
                 boolean collapseChanged = individualGoals.gain(skill, xp, gain, now);
-                boolean historyFailed = false;
                 for (GoalTracker.Goal goal : individualGoals.goals())
                 {
                     if (goal.completed && goal.completedAtNanos == now)
                     {
                         goal.completedAtEpochMillis = System.currentTimeMillis();
-                        historyFailed |= !storeCompletedGoal(goal);
+                        storeCompletedGoal(goal);
                     }
                 }
-                if (historyFailed) historySaveError = true;
                 individualGoals.recordTrainingGain(skill, now, getGoalOrderingActivitySeconds());
                 saveIndividualGoals();
                 if (collapseChanged) saveManualCollapses();
-            }
-            if (getTargetXp(skill) > 0 || hasIndividualGoal)
-            {
+
                 goalCardXp.merge(skill, (long) gain, Long::sum);
                 Deque<Integer> samples = recentXpGainSamples.computeIfAbsent(skill, ignored -> new ArrayDeque<>());
                 samples.addLast(gain);
@@ -933,7 +910,6 @@ public class ActiveGoalsPlugin extends Plugin
                 expandGoalCard(skill);
             }
         }
-        checkGoalCompletion(skill, xp);
         // Update the dashboard only after all Xp counters and samples are current.
         activeGoalsPanel.requestRefresh();
     }
@@ -1055,44 +1031,6 @@ public class ActiveGoalsPlugin extends Plugin
         configManager.setConfiguration(CONFIG_GROUP, "goalCardExpansionSeconds", seconds);
     }
 
-    List<Skill> getOrderedSkills()
-    {
-        List<Skill> ordered = new ArrayList<>();
-        String raw = configManager.getConfiguration(CONFIG_GROUP, "goalOrder");
-        if (raw != null)
-        {
-            for (String name : raw.split(","))
-            {
-                try
-                {
-                    Skill skill = Skill.valueOf(name);
-                    if (skill != Skill.OVERALL && getTargetXp(skill) > 0 && !ordered.contains(skill)) ordered.add(skill);
-                }
-                catch (IllegalArgumentException ignored) { }
-            }
-        }
-        for (Skill skill : Skill.values())
-            if (skill != Skill.OVERALL && getTargetXp(skill) > 0 && !ordered.contains(skill))
-                ordered.add(skill);
-        return ordered;
-    }
-
-    void moveGoal(Skill skill, int direction)
-    {
-        List<Skill> ordered = getOrderedSkills();
-        int index = ordered.indexOf(skill);
-        int other = index + direction;
-        if (index < 0 || other < 0 || other >= ordered.size()) return;
-        Collections.swap(ordered, index, other);
-        StringBuilder value = new StringBuilder();
-        for (Skill item : ordered)
-        {
-            if (value.length() > 0) value.append(',');
-            value.append(item.name());
-        }
-        configManager.setConfiguration(CONFIG_GROUP, "goalOrder", value.toString());
-    }
-
     static long estimateActionsLeft(long remainingXp, Iterable<Integer> samples)
     {
         if (remainingXp <= 0) return 0;
@@ -1163,27 +1101,6 @@ public class ActiveGoalsPlugin extends Plugin
         return Math.round(goalRateXp.getOrDefault(skill, 0L) / hours);
     }
 
-    long getTargetXp(Skill skill)
-    {
-        String custom = configManager.getConfiguration(CONFIG_GROUP, "xpTarget." + skill.name());
-        if (custom != null)
-        {
-            try
-            {
-                long xp = Long.parseLong(custom);
-                if (xp > 0 && xp <= 200_000_000L) return xp;
-            }
-            catch (NumberFormatException ignored) { }
-        }
-        int level = getTargetLevel(skill);
-        return level >= MIN_TARGET_LEVEL ? xpForLevel(level) : -1;
-    }
-
-    boolean hasCustomXpTarget(Skill skill)
-    {
-        return isValidCustomXpTarget(configManager.getConfiguration(CONFIG_GROUP, "xpTarget." + skill.name()));
-    }
-
     static boolean isValidCustomXpTarget(String value)
     {
         if (value == null) return false;
@@ -1198,58 +1115,12 @@ public class ActiveGoalsPlugin extends Plugin
         }
     }
 
-    void setXpTarget(Skill skill, long xp)
-    {
-        if (xp < 1 || xp > 200_000_000L) throw new IllegalArgumentException("Xp must be 1–200,000,000");
-        int current = client.getSkillExperience(skill);
-        if (current < 0 || xp <= current || isGoalCompleted(skill))
-            throw new IllegalArgumentException("Target must exceed current Xp and the goal must not be completed");
-        ensureGoalStartXp(skill, current);
-        configManager.setConfiguration(CONFIG_GROUP, "xpTarget." + skill.name(), xp);
-        expandGoalCard(skill);
-    }
-
-    private void ensureGoalStartXp(Skill skill, int xp)
-    {
-        String key = "goalStartXp." + skill.name();
-        if (configManager.getConfiguration(CONFIG_GROUP, key) == null)
-            configManager.setConfiguration(CONFIG_GROUP, key, xp);
-    }
-
-    double getGoalProgress(Skill skill, int xp, long target)
-    {
-        int start = getIntSetting("goalStartXp." + skill.name(), xp);
-        return goalProgress(start, xp, target);
-    }
-
     static double goalProgress(long start, long xp, long target)
     {
         if (xp >= target) return 1.0;
         if (target <= start) return 0.0;
         return Math.max(0.0, Math.min(1.0, (xp - start) / (double) (target - start)));
     }
-
-    boolean isGoalCompleted(Skill skill)
-    {
-        return completedAtNanos.containsKey(skill);
-    }
-
-    private void checkGoalCompletion(Skill skill, int xp)
-    {
-        long target = getTargetXp(skill);
-        if (target > 0 && xp >= target && !isGoalCompleted(skill))
-        {
-            completedAtNanos.put(skill, System.nanoTime());
-            configManager.setConfiguration(CONFIG_GROUP, "completed." + skill.name(), true);
-            expandGoalCard(skill);
-        }
-    }
-
-    void clearXpTarget(Skill skill)
-    {
-        configManager.unsetConfiguration(CONFIG_GROUP, "xpTarget." + skill.name());
-    }
-
 
     boolean isGoalCollapsed(Skill skill)
     {
@@ -1286,76 +1157,6 @@ public class ActiveGoalsPlugin extends Plugin
         return nanos / NANOS_PER_SECOND;
     }
 
-    boolean getBooleanSetting(String key, boolean defaultValue)
-    {
-        String value = configManager.getConfiguration(CONFIG_GROUP, key);
-        return value == null ? defaultValue : Boolean.parseBoolean(value);
-    }
-
-    void showLevelTargetDialog(Skill skill)
-    {
-        SwingUtilities.invokeLater(() ->
-        {
-            int oldTarget = getTargetLevel(skill);
-            String initial = oldTarget >= MIN_TARGET_LEVEL ? Integer.toString(oldTarget) : "";
-            String value = ActiveGoalsDialogs.promptText(
-                client.getCanvas(),
-                "Enter a target level (2–126) for " + skill.getName() + ":",
-                "Set " + skill.getName() + " target",
-                initial);
-
-            if (value == null)
-            {
-                return;
-            }
-
-            try
-            {
-                int level = Integer.parseInt(value.trim());
-                if (level < MIN_TARGET_LEVEL || level > MAX_TARGET_LEVEL)
-                {
-                    JOptionPane.showMessageDialog(client.getCanvas(),
-                        "Enter a whole number from 2 to 126.",
-                        "Invalid target level", JOptionPane.WARNING_MESSAGE);
-                    return;
-                }
-
-                runOnClientThread(() ->
-                {
-                    int current = client.getSkillExperience(skill);
-                    if (current < 0 || xpForLevel(level) <= current || isGoalCompleted(skill))
-                    {
-                        SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(client.getCanvas(),
-                            "Target must be above your current Xp and the goal must not be completed.",
-                            "Invalid target level", JOptionPane.WARNING_MESSAGE));
-                        return;
-                    }
-                    ensureGoalStartXp(skill, current);
-                    configManager.setConfiguration(CONFIG_GROUP, skill.name(), level);
-                    clearXpTarget(skill);
-                    expandGoalCard(skill);
-                    activeGoalsPanel.requestRefresh();
-                });
-            }
-            catch (NumberFormatException ex)
-            {
-                JOptionPane.showMessageDialog(client.getCanvas(),
-                    "Enter a whole number from 2 to 126.",
-                    "Invalid target level", JOptionPane.WARNING_MESSAGE);
-            }
-        });
-    }
-
-    void clearTarget(Skill skill)
-    {
-        configManager.unsetConfiguration(CONFIG_GROUP, skill.name());
-        clearXpTarget(skill);
-        configManager.unsetConfiguration(CONFIG_GROUP, "goalStartXp." + skill.name());
-        configManager.unsetConfiguration(CONFIG_GROUP, "completed." + skill.name());
-        completedAtNanos.remove(skill);
-        clearSkillTracking(skill);
-    }
-
     private void clearSkillTracking(Skill skill)
     {
         goalCardXp.remove(skill);
@@ -1363,25 +1164,6 @@ public class ActiveGoalsPlugin extends Plugin
         goalRateXp.remove(skill);
         firstGainNanos.remove(skill);
         goalCardExpansionStartedNanos.remove(skill);
-    }
-
-    int getTargetLevel(Skill skill)
-    {
-        String value = configManager.getConfiguration(CONFIG_GROUP, skill.name());
-        if (value == null)
-        {
-            return -1;
-        }
-
-        try
-        {
-            int level = Integer.parseInt(value);
-            return level >= MIN_TARGET_LEVEL && level <= MAX_TARGET_LEVEL ? level : -1;
-        }
-        catch (NumberFormatException ex)
-        {
-            return -1;
-        }
     }
 
     static int xpForLevel(int targetLevel)

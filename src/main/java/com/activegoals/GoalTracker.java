@@ -69,12 +69,14 @@ final class GoalTracker
     String encode()
     {
         StringBuilder data = new StringBuilder();
+        boolean first = true;
         for (Goal goal : goals)
         {
-            if (data.length() > 0) data.append(';');
-            if (goal.skill == null)
+            if (!first) data.append(';');
+            first = false;
+            if (goal.unreadableRecord != null)
             {
-                data.append(goal.id).append(",!CORRUPTED");
+                data.append(goal.unreadableRecord);
                 continue;
             }
             data.append(goal.id).append(',').append(goal.skill.name()).append(',')
@@ -89,7 +91,7 @@ final class GoalTracker
         StringBuilder data = new StringBuilder();
         for (Goal goal : goals)
         {
-            if (!goal.manuallyCollapsed || goal.skill == null || goal.completed) continue;
+            if (!goal.manuallyCollapsed || goal.completed) continue;
             if (data.length() > 0) data.append(';');
             data.append(goal.id);
         }
@@ -102,7 +104,7 @@ final class GoalTracker
         if (data != null && !data.isEmpty()) Collections.addAll(ids, data.split(";"));
         for (Goal goal : goals)
         {
-            goal.manuallyCollapsed = goal.skill != null && !goal.completed && ids.contains(goal.id);
+            goal.manuallyCollapsed = !goal.completed && ids.contains(goal.id);
             if (goal.manuallyCollapsed) goal.expandedAtNanos = 0;
         }
     }
@@ -112,7 +114,7 @@ final class GoalTracker
         StringBuilder data = new StringBuilder();
         for (Goal goal : goals)
         {
-            if (goal.skill == null || goal.createdAtEpochMillis == null) continue;
+            if (goal.createdAtEpochMillis == null) continue;
             if (data.length() > 0) data.append(';');
             data.append(goal.id).append(',').append(goal.createdAtEpochMillis);
         }
@@ -138,7 +140,7 @@ final class GoalTracker
             }
         }
         for (Goal goal : goals)
-            goal.createdAtEpochMillis = goal.skill == null || duplicates.contains(goal.id)
+            goal.createdAtEpochMillis = duplicates.contains(goal.id)
                 ? null : times.get(goal.id);
     }
 
@@ -148,21 +150,16 @@ final class GoalTracker
         if (data == null || data.isEmpty()) return tracker;
         Set<String> usedIds = new HashSet<>();
         Set<String> reservedIds = new HashSet<>();
-        for (String record : data.split(";", -1))
+        Set<String> duplicateIds = new HashSet<>();
+        String[] records = data.split(";", -1);
+        for (String record : records)
         {
-            String[] parts = record.split(",", -1);
-            if ((parts.length == 6 || (parts.length == 2 && "!CORRUPTED".equals(parts[1])))
-                && !parts[0].isEmpty()) reservedIds.add(parts[0]);
+            String id = record.split(",", 2)[0];
+            if (!id.isEmpty() && !reservedIds.add(id)) duplicateIds.add(id);
         }
-        for (String record : data.split(";", -1))
+        for (String record : records)
         {
             String[] parts = record.split(",", -1);
-            if (parts.length == 2 && "!CORRUPTED".equals(parts[1]) && !parts[0].isEmpty())
-            {
-                String id = uniqueId(parts[0], usedIds, reservedIds);
-                tracker.restore(id, null, 0, 0, 0);
-                continue;
-            }
             try
             {
                 if (parts.length != 6) throw new IllegalArgumentException();
@@ -179,7 +176,10 @@ final class GoalTracker
             }
             catch (IllegalArgumentException ignored)
             {
-                tracker.restore(uniqueId(null, usedIds, reservedIds), null, 0, 0, 0);
+                // Keep the original bytes for future readers. Never take a valid goal's ID.
+                String id = parts[0].isEmpty() || duplicateIds.contains(parts[0]) ? null : parts[0];
+                Goal placeholder = tracker.restore(uniqueId(id, usedIds, reservedIds), null, 0, 0, 0);
+                placeholder.unreadableRecord = record;
             }
         }
         return tracker;
@@ -275,6 +275,7 @@ final class GoalTracker
         Long completedAtEpochMillis;
         boolean completed;
         boolean manuallyCollapsed;
+        private String unreadableRecord;
         final Deque<Integer> samples = new ArrayDeque<>();
 
         void expireExpansion(long now, int seconds)

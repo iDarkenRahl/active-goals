@@ -782,17 +782,22 @@ class ActiveGoalsTrackingTest
     {
         ActiveGoalsPlugin plugin = new ActiveGoalsPlugin();
         ConfigManager config = mock(ConfigManager.class);
+        Client client = mock(Client.class);
+        mockProfileConfig(config).put("individualGoals", "mine,MINING,1000,2000,0,false");
         when(config.getRSProfileKey()).thenReturn("character-a");
+        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
+        when(client.getSkillExperience(Skill.MINING)).thenReturn(1000);
+        when(client.getSkillExperience(Skill.FISHING)).thenReturn(2000);
+        inject(plugin, "client", client);
         inject(plugin, "configManager", config);
         inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
-        @SuppressWarnings("unchecked")
-        java.util.Map<Skill, Integer> baseline = (java.util.Map<Skill, Integer>) field(plugin, "lastXp").get(plugin);
-        baseline.put(Skill.MINING, 1000);
-        baseline.put(Skill.FISHING, 2000);
+        inject(plugin, "xpBaselineTicks", 1);
+        plugin.onGameTick(new GameTick());
         plugin.onStatChanged(new StatChanged(Skill.MINING, 1050, 9, 9));
         plugin.onStatChanged(new StatChanged(Skill.FISHING, 2030, 9, 9));
         assertEquals(80, plugin.getSessionOverviewTotalXp());
-        plugin.clearTarget(Skill.MINING);
+        plugin.removeIndividualGoal("mine");
+        assertTrue(plugin.individualGoals().isEmpty());
         assertEquals(80, plugin.getSessionOverviewTotalXp());
         plugin.clearSessionOverviewXp();
         assertEquals(0, plugin.getSessionOverviewTotalXp());
@@ -816,7 +821,7 @@ class ActiveGoalsTrackingTest
         inject(plugin, "configManager", config);
         inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
         Skill skill = Skill.MINING;
-        when(config.getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, skill.name())).thenReturn("85");
+        mockProfileConfig(config).put("individualGoals", "mine,MINING,0,30000,0,false");
         when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
         when(client.getSkillExperience(skill)).thenReturn(1_000);
 
@@ -862,50 +867,104 @@ class ActiveGoalsTrackingTest
     void xpExpandsACollapsedGoalAndIsRecorded() throws Exception
     {
         ActiveGoalsPlugin plugin = new ActiveGoalsPlugin();
+        Client client = mock(Client.class);
         ConfigManager config = mock(ConfigManager.class);
+        mockProfileConfig(config).put("individualGoals", "mine,MINING,1000,2000,0,false");
+        when(config.getRSProfileKey()).thenReturn("a");
+        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
+        when(client.getSkillExperience(Skill.MINING)).thenReturn(1000);
+        inject(plugin, "client", client);
         inject(plugin, "configManager", config);
         inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
-        Skill skill = Skill.MINING;
-        when(config.getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, skill.name())).thenReturn("85");
-        inject(plugin, "xpBaselineTicks", 0);
-        @SuppressWarnings("unchecked")
-        java.util.Map<Skill, Integer> lastXp =
-            (java.util.Map<Skill, Integer>) field(plugin, "lastXp").get(plugin);
-        lastXp.put(skill, 1_000);
-
-        plugin.onStatChanged(new StatChanged(skill, 1_025, 9, 9));
-
-        assertFalse(plugin.isGoalCollapsed(skill));
-        assertEquals(25, plugin.getGoalCardSessionXp(skill));
+        inject(plugin, "xpBaselineTicks", 1);
+        plugin.onGameTick(new GameTick());
+        GoalTracker.Goal goal = plugin.individualGoals().get(0);
+        assertEquals(0, goal.expandedAtNanos);
+        plugin.onStatChanged(new StatChanged(Skill.MINING, 1025, 9, 9));
+        assertNotEquals(0, goal.expandedAtNanos);
+        assertEquals(25, goal.sessionXp);
     }
 
     @Test
-    void completedGoalIsExpandedThenRemovedAfterSixtySeconds() throws Exception
+    void legacyTargetsAreNeverProcessedOrRemovedByTraining() throws Exception
     {
         ActiveGoalsPlugin plugin = new ActiveGoalsPlugin();
         Client client = mock(Client.class);
         ConfigManager config = mock(ConfigManager.class);
+        java.util.Map<String, String> saved = mockProfileConfig(config);
+        when(config.getRSProfileKey()).thenReturn("a");
+        when(config.getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "xpTarget.MINING")).thenReturn("1025");
+        when(config.getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "FISHING")).thenReturn("2");
+        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
+        when(client.getSkillExperience(Skill.MINING)).thenReturn(1000);
         inject(plugin, "client", client);
         inject(plugin, "configManager", config);
         inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
-        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
-        when(config.getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "xpTarget.MINING")).thenReturn("1025");
-        @SuppressWarnings("unchecked")
-        java.util.Map<Skill, Integer> xp = (java.util.Map<Skill, Integer>) field(plugin, "lastXp").get(plugin);
-        xp.put(Skill.MINING, 1000);
-
-        plugin.onStatChanged(new StatChanged(Skill.MINING, 1025, 9, 9));
-        assertTrue(plugin.isGoalCompleted(Skill.MINING));
-        assertFalse(plugin.isGoalCollapsed(Skill.MINING));
-        verify(config).setConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "completed.MINING", true);
-
-        @SuppressWarnings("unchecked")
-        java.util.Map<Skill, Long> completed = (java.util.Map<Skill, Long>) field(plugin, "completedAtNanos").get(plugin);
-        completed.put(Skill.MINING, System.nanoTime() - 61_000_000_000L);
+        inject(plugin, "xpBaselineTicks", 1);
         plugin.onGameTick(new GameTick());
-        assertFalse(plugin.isGoalCompleted(Skill.MINING));
-        verify(config).unsetConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "xpTarget.MINING");
-        verify(config).unsetConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "goalStartXp.MINING");
+        plugin.addIndividualGoal(Skill.MINING, 0, 1025);
+        plugin.onStatChanged(new StatChanged(Skill.MINING, 1025, 9, 9));
+        plugin.onStatChanged(new StatChanged(Skill.FISHING, 100, 2, 2));
+        GoalTracker.Goal goal = plugin.individualGoals().get(0);
+        assertTrue(goal.completed);
+        assertNotEquals(0, goal.expandedAtNanos);
+        goal.completedAtNanos = System.nanoTime() - 61_000_000_000L;
+        plugin.onGameTick(new GameTick());
+        assertEquals("", saved.get("individualGoals"));
+        assertEquals(goal.id, plugin.completedGoals().get(0).id);
+        assertEquals(125, plugin.getSessionOverviewTotalXp());
+        verify(config, never()).getConfiguration(eq(ActiveGoalsPlugin.CONFIG_GROUP), startsWith("xpTarget."));
+        verify(config, never()).getConfiguration(ActiveGoalsPlugin.CONFIG_GROUP, "FISHING");
+        verify(config, never()).setConfiguration(anyString(), anyString(), any(Object.class));
+        verify(config, never()).unsetConfiguration(anyString(), anyString());
+    }
+
+    @Test
+    void hopReconcilesExternalGoalsBeforeCheckingForCompletions() throws Exception
+    {
+        ActiveGoalsPlugin plugin = new ActiveGoalsPlugin();
+        Client client = mock(Client.class);
+        ConfigManager config = mock(ConfigManager.class);
+        java.util.Map<String, String> saved = mockProfileConfig(config);
+        String before = "old,MINING,0,1200,0,false;keep,MINING,0,3000,0,false";
+        saved.put("individualGoals", before);
+        when(config.getRSProfileKey()).thenReturn("a");
+        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
+        when(client.getSkillExperience(Skill.MINING)).thenReturn(1000);
+        inject(plugin, "client", client);
+        inject(plugin, "configManager", config);
+        inject(plugin, "clientThread", mock(net.runelite.client.callback.ClientThread.class));
+        inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
+        inject(plugin, "xpBaselineTicks", 1);
+        plugin.onGameTick(new GameTick());
+        plugin.onStatChanged(new StatChanged(Skill.MINING, 1050, 9, 9));
+        GameStateChanged state = new GameStateChanged();
+        state.setGameState(GameState.HOPPING);
+        plugin.onGameStateChanged(state);
+
+        String after = "new,FISHING,0,1500,0,false;keep,MINING,0,4000,0,false";
+        saved.put("individualGoals", after);
+        saved.put("goalCreationTimes", "new,123;keep,456");
+        saved.put("manuallyCollapsedGoals", "keep");
+        net.runelite.client.events.ConfigChanged change = new net.runelite.client.events.ConfigChanged();
+        change.setGroup(ActiveGoalsPlugin.CONFIG_GROUP);
+        change.setProfile("a");
+        change.setKey("individualGoals");
+        change.setOldValue(before);
+        change.setNewValue(after);
+        plugin.onConfigChanged(change);
+        when(client.getSkillExperience(Skill.MINING)).thenReturn(1200);
+        state.setGameState(GameState.LOGGED_IN);
+        plugin.onGameStateChanged(state);
+        plugin.onGameTick(new GameTick());
+        plugin.onGameTick(new GameTick());
+        assertEquals(after, saved.get("individualGoals"));
+        assertEquals("new,123;keep,456", saved.get("goalCreationTimes"));
+        assertEquals("keep", saved.get("manuallyCollapsedGoals"));
+        assertNull(saved.get(CompletedGoalHistory.KEY));
+        assertEquals(50, plugin.getSessionOverviewTotalXp());
+        assertEquals(50, plugin.individualGoals().get(1).sessionXp);
+        assertTrue(plugin.individualGoals().get(1).manuallyCollapsed);
     }
 
     @Test
@@ -914,10 +973,17 @@ class ActiveGoalsTrackingTest
         ActiveGoalsPlugin plugin = new ActiveGoalsPlugin();
         Client client = mock(Client.class);
         inject(plugin, "client", client);
-        inject(plugin, "configManager", mock(ConfigManager.class));
+        ConfigManager config = mock(ConfigManager.class);
+        mockProfileConfig(config);
+        when(config.getRSProfileKey()).thenReturn("character-a");
+        when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
         when(client.getSkillExperience(Skill.MINING)).thenReturn(1000);
-        assertThrows(IllegalArgumentException.class, () -> plugin.setXpTarget(Skill.MINING, 1000));
-        assertThrows(IllegalArgumentException.class, () -> plugin.setXpTarget(Skill.MINING, 999));
+        inject(plugin, "configManager", config);
+        inject(plugin, "activeGoalsPanel", mock(ActiveGoalsPanel.class));
+        inject(plugin, "xpBaselineTicks", 1);
+        plugin.onGameTick(new GameTick());
+        assertThrows(IllegalArgumentException.class, () -> plugin.addIndividualGoal(Skill.MINING, 0, 1000));
+        assertThrows(IllegalArgumentException.class, () -> plugin.addIndividualGoal(Skill.MINING, 0, 999));
     }
 
     @Test
